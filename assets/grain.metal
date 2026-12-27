@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 struct Inst { float4 rect, uv, tint; float radius, mix, fx; uint kind; };
-struct Uni { float2 view; float time, scale; float4 loupe; };
+struct Uni { float2 view; float time, scale; float4 loupe; uint overviewEdge; };
 struct V { float4 pos [[position]]; float2 p; float2 uv; float2 px; uint id [[flat]]; };
 constant float2 Q[6] = { {0,0},{1,0},{0,1},{1,0},{1,1},{0,1} };
 vertex V vs(uint v [[vertex_id]], uint i [[instance_id]], const device Inst *I [[buffer(0)]], constant Uni &U [[buffer(1)]]) {
@@ -31,6 +31,11 @@ constexpr sampler S(filter::linear, mip_filter::linear, address::clamp_to_edge, 
 static float3 cell(texture2d_array<float> t, uint n, float res, uint per, float slot, float2 uv, float px) {
   uint z = uint(slot + .5); float lod = clamp(log2(res / max(px, 1.f)), 0.f, 3.f); float in = .5 * exp2(ceil(lod)) / res; uv = clamp(uv, in, 1 - in);
   return t.sample(S, (float2(z % n, (z / n) % n) + uv) / n, z / per, level(lod)).rgb; }
+static float3 overview(texture2d_array<float> t, constant Uni &U, float slot, float2 uv, float px) {
+  uint edge = U.overviewEdge;
+  uint n = 4096u / edge;
+  return cell(t, n, float(edge), n * n, slot, uv, px);
+}
 static float3 tier(float slot, texture2d_array<float> mid, texture2d_array<float> hi, float2 uv, float px) { return slot < 1023.5 ? cell(mid, 16, 256, 256, slot, uv, px) : cell(hi, 8, 512, 64, slot - 1024, uv, px); }
 // The small fragment functions also run in dedicated passes for dense strips and galleries.
 static float4 gridPixel(V v, Inst s, constant Uni &U, texture2d_array<float> small, const device Inst *I) {
@@ -47,7 +52,7 @@ static float4 gridPixel(V v, Inst s, constant Uni &U, texture2d_array<float> sma
     float alpha = s.tint.a;
     if (gap > 0) alpha *= 1 - smoothstep(-aa,aa,max(abs(local.x),abs(local.y))-size*.5);
     if (s.uv.z >= 0 && (id<s.uv.z || id>=s.uv.w)) alpha *= 1 - .30*s.mix;
-    float3 rgb=cell(small,64,64,4096,(id < s.uv.y ? id : fmod(id,s.uv.y)),local/size+.5,size*U.scale);
+    float3 rgb=overview(small,U,(id < s.uv.y ? id : fmod(id,s.uv.y)),local/size+.5,size*U.scale);
     if (U.loupe.w > 0) {
       const device uchar *selected = reinterpret_cast<const device uchar *>(I + uint(U.loupe.w));
       if (selected[uint(id)] == 2) return 0;
@@ -71,7 +76,7 @@ static float4 photoPixel(V v, Inst s, constant Uni &U, texture2d_array<float> sm
         float3 ph;
         if(s.uv.z >= 1 && s.uv.w >= 1) ph = tier(s.uv.z-1, mid, hi, uv, px);
         else {
-        ph = cell(small, 64, 64, 4096, s.uv.x, uv, px);
+        ph = overview(small, U, s.uv.x, uv, px);
         if (s.uv.y >= 1) ph = tier(s.uv.y - 1, mid, hi, uv, px); if (s.uv.z >= 1 && s.uv.w > 0) ph = mix(ph, tier(s.uv.z - 1, mid, hi, uv, px), s.uv.w);
         }
         glass = mix(c, ph, s.mix);
@@ -147,7 +152,7 @@ static float4 printPixel(V v, Inst s, constant Uni &U, uint slot,
       float2 uv=(q-.5f)*size/max(size.x,size.y)+.5f;
       float3 ph=s.tint.rgb;
       float px=max(s.rect.z,s.rect.w)*U.scale;
-      if (s.uv.x>=0.f) ph=cell(small,64,64,4096,s.uv.x,uv,px);
+      if (s.uv.x>=0.f) ph=overview(small,U,s.uv.x,uv,px);
       if (s.uv.y>=1.f) ph=mix(ph,tier(s.uv.y-1,mid,hi,uv,px),s.uv.z);
       float frame=min(min(q.x,1-q.x)*size.x,min(q.y,1-q.y)*size.y);
       rgb=ph*(.93f+.07f*smoothstep(.0f,1.2f,frame))+(.98f-ph)*(gloss+.055f*smoothstep(.35f,.36f,-sheen));

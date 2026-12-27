@@ -102,6 +102,25 @@ test "selection ranges stay within the visible group" {
     assert a.sel.count == 0 && !a.sel.active
 }
 
+test "Google selection never enables Apple edits for mixed sources" {
+    let a = App {}
+    a.lib = shelf()
+    a.sel.on = Vec.filled<u8>(7, 0)
+    a.lib.photos[0].flags |= FROM_FOLDER | FROM_GOOGLE
+    a.lib.photos[1].flags |= FROM_FOLDER | FROM_GOOGLE | IS_VIDEO
+    a.lib.photos[2].flags |= FROM_FOLDER
+    a.select_item(0, false)
+    a.select_item(1, true)
+    assert a.sel.google == 2 && a.sel.count == 2 && a.sel.files == 2
+    a.select_all()
+    assert a.sel.count == 7 && a.sel.google == 2 && a.sel.files == 3
+    a.select_item(0, false)
+    assert a.sel.google == 1 && a.sel.files == 2
+    a.deselect()
+    assert a.sel.count == 0 && a.sel.files == 0 && a.sel.google == 0
+    assert google_note(8).is_empty() && !google_note(6).is_empty()
+}
+
 test "videos are searchable but never grouped for photo cleanup" {
     let l = shelf()
     l.photos[2].flags |= IS_VIDEO

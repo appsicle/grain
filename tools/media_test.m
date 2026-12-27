@@ -28,6 +28,33 @@
   self.cancellations++;
 }
 @end
+@interface OfflineAsset : NSObject
+@end
+@implementation OfflineAsset
+- (BOOL)isKindOfClass:(Class)c { return c == PHAsset.class || [super isKindOfClass:c]; }
+- (NSString *)localIdentifier { return @"offline"; }
+@end
+
+static void testOverview(void) {
+  assert(overviewEdge(16384) == 64 && overviewEdge(16385) == 32);
+  assert(overviewEdge(65536) == 32 && overviewEdge(65537) == 16);
+  assert(overviewEdge(262144) == 16 && overviewEdge(262145) == 8);
+  gOverviewEdge = overviewEdge(1000000);
+  assert(overviewBytes() == 256 && fitsOverview(999999));
+  assert(!fitsOverview(1048576) && !fitsOverview(UINT32_MAX));
+  gOverviewEdge = 64;
+  // Simulate a local cache miss. A second, network-enabled pass would
+  // silently start downloading the entire collection.
+  FakeManager *manager = [FakeManager new];
+  gIM = (id)manager;
+  gAssets = [@[ [OfflineAsset new] ] mutableCopy];
+  gRows = [NSMutableData dataWithLength:sizeof(GrAsset)];
+  gThumbQ = dispatch_queue_create("test.overview", DISPATCH_QUEUE_SERIAL);
+  buildThumbs();
+  dispatch_sync(gThumbQ, ^{});
+  assert(manager.local == 1 && manager.remote == 0 && !(row(0)->flags & FThumb));
+  puts("Offline index made no iCloud requests. Million-item overview uses 256 bytes per tile.");
+}
 static NSEvent *arrow(NSEventType type, BOOL repeat) {
   return [NSEvent keyEventWithType:type
                           location:NSZeroPoint
@@ -90,6 +117,7 @@ int main(void) {
     assert(gW == 2 && gQ[0].kind == EvKey && gQ[1].kind == 21 && gQ[1].a == 124);
     [[GrApp new] showMagnet:nil];
     assert(gW == 3 && gQ[2].kind == EvKey && gQ[2].mods == 2 && gQ[2].a == 18);
+    testOverview();
 
     FakeManager *manager = [FakeManager new];
     gIM = (id)manager;

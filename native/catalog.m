@@ -11,6 +11,8 @@
 }
 @property(nonatomic, strong) id handle;
 @property(nonatomic, copy) NSString *key, *revision, *words;
+@property(nonatomic, copy) NSURL *googleURL;
+@property BOOL conflictingLinks;
 @property(nonatomic, strong) NSDate *date;
 @end
 @implementation GRItem
@@ -88,7 +90,8 @@ static NSDictionary *grSidecar(NSURL *url, NSString **stamp) {
   for (NSString *suffix in @[ @"supplemental-metadata.json", @"json" ]) {
     NSURL *file = [url URLByAppendingPathExtension:suffix];
     struct stat st;
-    if (lstat(file.fileSystemRepresentation, &st) || !S_ISREG(st.st_mode) || st.st_size > 2097152)
+    if (lstat(file.fileSystemRepresentation, &st) || !S_ISREG(st.st_mode) ||
+        (st.st_flags & SF_DATALESS) || st.st_size > 2097152)
       continue;
     *stamp = [NSString stringWithFormat:@"%lld/%ld/%lld", (long long)st.st_mtimespec.tv_sec,
                                         st.st_mtimespec.tv_nsec, st.st_size];
@@ -98,6 +101,24 @@ static NSDictionary *grSidecar(NSURL *url, NSString **stamp) {
       return v;
   }
   return @{};
+}
+
+// Treat exports as untrusted. Never guess an account or match photos by date.
+static NSURL *grGoogleURL(NSDictionary *side, NSString *filename) {
+  NSString *name = grString(side[@"title"]);
+  if (name.length && ![name isEqualToString:filename])
+    return nil;
+  NSString *s = grString(side[@"url"]);
+  if (!s.length || s.length > 512)
+    return nil;
+  static NSRegularExpression *pattern;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    pattern = [NSRegularExpression regularExpressionWithPattern:
+        @"\\Ahttps://photos[.]google[.]com/(?:u/[0-9]+/)?photo/[a-zA-Z0-9_-]+\\z" options:0 error:nil];
+  });
+  return [pattern firstMatchInString:s options:0 range:NSMakeRange(0, s.length)]
+             ? [NSURL URLWithString:s] : nil;
 }
 
 static NSDictionary *grFileMetadata(NSURL *url, BOOL video) {
@@ -199,8 +220,10 @@ static GRItem *grFileItem(NSURL *url, NSDictionary *info, BOOL video, BOOL googl
     item->value.flags |= FVideo;
     item->value.pad = [meta[@"duration"] unsignedIntValue];
   }
-  if (google)
+  if (google) {
     item->value.flags |= FGoogle;
+    item.googleURL = grGoogleURL(side, url.lastPathComponent);
+  }
   double lat = grNumber(meta[@"lat"]), lon = grNumber(meta[@"lon"]);
   for (NSString *geo in @[ @"geoData", @"geoDataExif" ]) {
     NSDictionary *loc = side[geo];
@@ -285,6 +308,15 @@ static NSArray<GRItem *> *grScanFiles(NSArray<NSDictionary *> *roots, NSString *
         }
         seen++;
         GRItem *prior = byID[item.key];
+        // Two Google originals can have identical bytes. A deduplicated
+        // tile must never silently target one of two different cloud IDs.
+        if (prior && (prior->value.flags & FGoogle) && (item->value.flags & FGoogle)) {
+          BOOL conflict = prior.conflictingLinks ||
+              (prior.googleURL && item.googleURL && ![prior.googleURL isEqual:item.googleURL]);
+          NSURL *link = conflict ? nil : (item.googleURL ?: prior.googleURL);
+          prior.googleURL = item.googleURL = link;
+          prior.conflictingLinks = item.conflictingLinks = conflict;
+        }
         if (!prior || ((item->value.flags & FGoogle) && !(prior->value.flags & FGoogle)) ||
             ((item->value.flags & FGoogle) == (prior->value.flags & FGoogle) &&
              [item.handle compare:prior.handle] == NSOrderedAscending))
@@ -294,6 +326,10 @@ static NSArray<GRItem *> *grScanFiles(NSArray<NSDictionary *> *roots, NSString *
   }
   if (![old isEqual:cache])
     [cache writeToFile:cachePath atomically:YES];
+  for (GRItem *item in byID.allValues) {
+    if (item.googleURL)
+      item.revision = [item.revision stringByAppendingString:item.googleURL.absoluteString];
+  }
   return byID.allValues;
 }
 

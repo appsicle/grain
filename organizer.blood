@@ -6,6 +6,8 @@ pub struct Selection {
     on: Vec<u8> = []
     removed: bool = false
     count: u64 = 0
+    google: u64 = 0
+    files: u64 = 0
     favorites: u64 = 0
     anchor: u64 = std.u64.MAX
     // The in-flight list never changes, even when Photos has a sheet open.
@@ -21,6 +23,8 @@ pub fn App.deselect(mut a: App) {
         for i in 0..a.sel.on.len() { if a.sel.on[i] == 1 { a.sel.on[i] = 0 } }
     } else { a.sel.on = Vec.filled<u8>(a.lib.photos.len(), 0) }
     a.sel.count = 0
+    a.sel.google = 0
+    a.sel.files = 0
     a.sel.favorites = 0
     a.sel.anchor = NONE
     a.sel.active = false
@@ -29,12 +33,18 @@ pub fn App.deselect(mut a: App) {
 fn App.set_selected(mut a: App, i: u64, on: bool) {
     if i >= a.sel.on.len() || a.lib.mark[i] == 3 || (a.sel.on[i] > 0) == on { return }
     let fav = a.lib.photos[i].flags & IS_FAVORITE != 0
+    let google = a.lib.photos[i].flags & FROM_GOOGLE != 0
+    let file = a.lib.photos[i].flags & FROM_FOLDER != 0
     if on {
         a.sel.count += 1
+        if google { a.sel.google += 1 }
+        if file { a.sel.files += 1 }
         if fav { a.sel.favorites += 1 }
         a.sel.on[i] = 1
     } else {
         a.sel.count -= 1
+        if google { a.sel.google -= 1 }
+        if file { a.sel.files -= 1 }
         if fav { a.sel.favorites -= 1 }
         a.sel.on[i] = 0
     }
@@ -92,6 +102,24 @@ pub fn App.submit(mut a: App, op: u32) needs { Native } {
     a.sel.progress = 0
     a.sel.stopping = false
     Native.bulk(op, a.sel.pending)
+}
+
+pub fn App.google_photo(mut a: App, op: u32) needs { Native } {
+    if a.photo == NONE || a.sel.op != 0 || !a.pending_delete.is_empty() || a.lib.photos[a.photo].flags & FROM_GOOGLE == 0 { return }
+    a.stop_movie()
+    a.sel.pending.clear()
+    a.sel.pending.push(a.photo.to_u32())
+    a.sel.op = op
+    Native.bulk(op, a.sel.pending)
+}
+
+pub fn google_note(status: u32) -> str {
+    match status {
+        6 => "Missing or conflicting Google Photos links. Keep the matching JSON files."
+        7 => "Select Google Photos items separately. Nothing changed."
+        9 => "Couldn’t open Google Photos."
+        _ => ""
+    }
 }
 
 pub fn App.mark_deleted(mut a: App, i: u64) {
@@ -162,6 +190,7 @@ pub fn App.finish_bulk(mut a: App, e: Event) needs { Native } {
     else if e.a == 3 { a.lib_note = "Sample library only" }
     else if e.a == 5 { a.lib_note = "Read-only selection. Nothing changed." }
     else if e.a == 4 { a.lib_note = "${e.b} of $n downloaded" }
+    else if e.a >= 6 { a.lib_note = google_note(e.a) }
     a.sel.pending.clear()
 }
 

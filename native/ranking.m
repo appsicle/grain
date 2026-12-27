@@ -31,7 +31,7 @@ static void analyzeStack(uint32_t first, uint32_t n, NSString *key, NSString *pa
       __block BOOL complete = YES;
       for (uint32_t j = 0; j < n; j++) {
         @autoreleasepool {
-          fetch(gAssets[first + j], 960, NO, ^(CGImageRef im, BOOL last) {
+          fetchLocal(gAssets[first + j], 960, ^(CGImageRef im, BOOL last) {
             if (!im)
               complete = NO;
             else

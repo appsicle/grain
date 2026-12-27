@@ -98,6 +98,7 @@ static id<MTLDevice> gDev;
 static id<MTLCommandQueue> gCQ;
 static id<MTLRenderPipelineState> gPSO, gGridPSO, gTilePSO;
 static id<MTLTexture> gHi, gSmall, gMid, gGlyph, gArt[8], gBig[4], emptyBig;
+static uint32_t gOverviewEdge = 64;
 static CGColorSpaceRef gCS;
 static NSString *gRes;
 static NSString *gData;
@@ -266,10 +267,12 @@ static uint32_t mods(NSEvent *e) {
 }
 @end
 void gr_settings(void);
+static void grGoogleLibrary(void);
 @interface GrApp : NSObject <NSApplicationDelegate>
 @end
 @implementation GrApp
 - (void)showSources:(id)sender {gr_settings();}
+- (void)showGoogle:(id)sender {grGoogleLibrary();}
 - (void)showMagnet:(id)sender {
   push((GrEvent){EvKey, 2, 18}); // Command-1
   wake();
@@ -310,6 +313,14 @@ static id<MTLTexture> sheet(uint32_t layers) {
   d.storageMode = MTLStorageModeShared;
   return [gDev newTextureWithDescriptor:d];
 }
+static void halveCell(uint8_t *px, uint32_t s) {
+  for (uint32_t j = 0; j < s / 2; j++)
+    for (uint32_t i = 0; i < s / 2; i++)
+      for (int c = 0; c < 4; c++) {
+        const uint8_t *p = px + (j * 2 * s + i * 2) * 4 + c;
+        px[(j * (s / 2) + i) * 4 + c] = (p[0] + p[4] + p[s * 4] + p[s * 4 + 4] + 2) >> 2;
+      }
+}
 // Writes a square picture and its three half-size copies into a sheet. Destroys `px`.
 static void putCell(id<MTLTexture> t, uint32_t res, uint32_t slot, uint8_t *px) {
   uint32_t n = 4096 / res, z = slot / (n * n), x = slot % n, y = slot / n % n;
@@ -320,12 +331,7 @@ static void putCell(id<MTLTexture> t, uint32_t res, uint32_t slot, uint8_t *px) 
             withBytes:px
           bytesPerRow:s * 4
         bytesPerImage:s * s * 4];
-    for (uint32_t j = 0; j < s / 2; j++)
-      for (uint32_t i = 0; i < s / 2; i++)
-        for (int c = 0; c < 4; c++) {
-          const uint8_t *p = px + (j * 2 * s + i * 2) * 4 + c;
-          px[(j * (s / 2) + i) * 4 + c] = (p[0] + p[4] + p[s * 4] + p[s * 4 + 4] + 2) >> 2;
-        }
+    if (l < 3) halveCell(px, s);
   }
 }
 static void mips(id<MTLTexture> t) {
@@ -415,6 +421,7 @@ uint32_t gr_open(float w, float h) {
     [bar addItem:viewItem];
     NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:@"View"];
     [viewMenu addItemWithTitle:@"Show Magnet" action:@selector(showMagnet:) keyEquivalent:@"1"].target = gApp;
+    [viewMenu addItemWithTitle:@"Open Google Photos ↗" action:@selector(showGoogle:) keyEquivalent:@""].target = gApp;
     viewItem.submenu = viewMenu;
     NSMenuItem *wi = [NSMenuItem new];
     [bar addItem:wi];
@@ -656,11 +663,12 @@ void gr_draw(const GrInst *in, size_t n, const uint8_t *mask, size_t count, uint
     id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:p];
     struct {
       float vx, vy, t, s, l[4];
+      uint32_t overviewEdge, padding[3];
     } u = {gView.bounds.size.width,
            gView.bounds.size.height,
            (float)(now() - gStart),
            gLayer.contentsScale,
-           {gLoupe[0], gLoupe[1], gLoupe[2], count ? (float)n : 0}};
+           {gLoupe[0], gLoupe[1], gLoupe[2], count ? (float)n : 0}, gOverviewEdge};
     [r setRenderPipelineState:gPSO];
     [r setVertexBuffer:gBuf[gBufI] offset:0 atIndex:0];
     [r setFragmentBuffer:gBuf[gBufI] offset:0 atIndex:0];

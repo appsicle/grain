@@ -66,7 +66,17 @@ int64_t gr_today(void) {
   return (int64_t)floor((now.timeIntervalSince1970 + [NSTimeZone.localTimeZone secondsFromGMTForDate:now])/86400.);
 }
 
-#define ROW (64 * 64 * 4)
+// Only the zoomed-out overview shrinks. Keep the viewer, filmstrip and
+// detail requests independent of library size. Disk rows never wrap.
+enum { MaxOverviewBytes = 256 * 1024 * 1024, FullThumbBytes = 64 * 64 * 4 };
+static uint32_t overviewEdge(uint64_t count) {
+  uint32_t edge = 64;
+  while (edge > 8 && count > MaxOverviewBytes / (edge * edge * 4))
+    edge /= 2;
+  return edge;
+}
+static uint32_t overviewBytes(void) { return gOverviewEdge * gOverviewEdge * 4; }
+static BOOL fitsOverview(uint64_t r) { return r < MaxOverviewBytes / overviewBytes(); }
 static GrAsset *row(uint32_t i) { return (GrAsset *)gRows.mutableBytes + i; }
 static NSString *idOf(uint32_t i) {
   if (i<gCatalog.count) return gCatalog[i].key;
@@ -106,13 +116,22 @@ static void describe(const uint8_t *px, GrAsset *a) {
   a->hash = h;
 }
 static void putSmall(uint32_t i, const void *px) {
-  uint8_t c[ROW];
-  memcpy(c, px, ROW);
-  putCell(gSmall, 64, i, c);
+  uint8_t c[FullThumbBytes];
+  memcpy(c, px, overviewBytes());
+  putCell(gSmall, gOverviewEdge, i, c);
 }
-// Hands back an image of about `px` pixels. Local copies come first; `net` allows an iCloud download.
-static void fetch(id a, uint32_t px, BOOL net, void (^done)(CGImageRef, BOOL last)) {
+// A File Provider can evict a file between the scan and a prefetch.
+static BOOL localFile(NSString *path) {
+  struct stat st;
+  return path.length && stat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) &&
+         !(st.st_flags & SF_DATALESS);
+}
+static void fetchLocal(id a, uint32_t px, void (^done)(CGImageRef, BOOL last)) {
   if (![a isKindOfClass:PHAsset.class]) {
+    if (!localFile(a)) {
+      done(NULL, YES);
+      return;
+    }
     CGImageRef im = NULL;
     if ([[UTType typeWithFilenameExtension:[a pathExtension]] conformsToType:UTTypeMovie]) {
       AVAssetImageGenerator *gen = [[AVAssetImageGenerator alloc]
@@ -128,11 +147,10 @@ static void fetch(id a, uint32_t px, BOOL net, void (^done)(CGImageRef, BOOL las
     return;
   }
   PHImageRequestOptions *o = [PHImageRequestOptions new];
-  o.networkAccessAllowed = net;
+  o.networkAccessAllowed = NO;
   o.resizeMode = PHImageRequestOptionsResizeModeFast;
-  o.deliveryMode =
-      net ? PHImageRequestOptionsDeliveryModeOpportunistic : PHImageRequestOptionsDeliveryModeFastFormat;
-  o.synchronous = !net;
+  o.deliveryMode = PHImageRequestOptionsDeliveryModeFastFormat;
+  o.synchronous = YES;
   CGSize sz = px ? CGSizeMake(px, px) : PHImageManagerMaximumSize;
   [gIM requestImageForAsset:a
                  targetSize:sz
@@ -165,82 +183,59 @@ static NSMutableDictionary *entry(NSString *k) {
 static void keepThumb(uint32_t i, CGImageRef im) {
   if (!im)
     return;
-  uint8_t px[ROW];
-  memset(px, 0, ROW);
+  uint8_t px[FullThumbBytes] = {};
   squareInto(im, 64, px);
   [gLL lock];
   describe(px, row(i));
   NSMutableDictionary *e = entry(idOf(i));
   uint32_t r = [e[@"r"] unsignedIntValue];
-  e[@"c"] = @(row(i)->rgb);
-  e[@"h"] = @(row(i)->hash);
   [gLL unlock];
-  pwrite(gFd, px, ROW, (off_t)r * ROW);
+  // Rank at 64px so Clean Up gives the same result in a large library.
+  for (uint32_t edge = 64; edge > gOverviewEdge; edge /= 2)
+    halveCell(px, edge);
+  uint32_t bytes = overviewBytes();
+  BOOL saved = fitsOverview(r) && pwrite(gFd, px, bytes, (off_t)r * bytes) == bytes;
   putSmall(i, px);
-  [gLL lock]; row(i)->flags |= FThumb; [gLL unlock];
+  [gLL lock];
+  if (saved) {
+    e[@"c"] = @(row(i)->rgb);
+    e[@"h"] = @(row(i)->hash);
+    e[@"edge"] = @(gOverviewEdge);
+  }
+  row(i)->flags |= FThumb;
+  [gLL unlock];
   gDirty = YES;
 }
 static void buildThumbs(void) {
   uint32_t n = (uint32_t)gAssets.count;
   dispatch_async(gThumbQ, ^{
-    for (int pass = 0; pass < 2; pass++) {
-      gThumbDone = 0;
-      NSMutableIndexSet *left = [NSMutableIndexSet new];
-      for (uint32_t i = 0; i < n; i++)
-        if (!(row(i)->flags & FThumb) && idOf(i).length)
-          [left addIndex:i];
-      uint32_t m = (uint32_t)left.count, *ix = malloc(4 * MAX(1, m));
-      __block uint32_t k = 0;
-      [left enumerateIndexesWithOptions:NSEnumerationReverse
-                             usingBlock:^(NSUInteger i, BOOL *s) {
-                               ix[k++] = (uint32_t)i;
-                             }];
-      if (!m) {
-        free(ix);
-        break;
-      }
-      if (pass && gDev_) {
-        free(ix);
-        break;
-      }
-      dispatch_semaphore_t gate = dispatch_semaphore_create(12);
-      dispatch_group_t g = dispatch_group_create();
-      for (k = 0; k < m && !gDraining; k++) {
-        uint32_t i = ix[k];
-        if (pass && [gAssets[i] isKindOfClass:NSString.class]) continue;
-        dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
-        dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-          @autoreleasepool {
-            if (!pass)
-              fetch(gAssets[i], 200, NO, ^(CGImageRef im, BOOL l) {
-                keepThumb(i, im);
-              });
-            else {
-              PHImageRequestOptions *o = [PHImageRequestOptions new];
-              o.synchronous = YES;
-              o.networkAccessAllowed = YES;
-              o.resizeMode = PHImageRequestOptionsResizeModeFast;
-              o.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
-              [gIM requestImageForAsset:gAssets[i]
-                             targetSize:CGSizeMake(256, 256)
-                            contentMode:PHImageContentModeAspectFill
-                                options:o
-                          resultHandler:^(NSImage *im, NSDictionary *q) {
-                            keepThumb(i, [im CGImageForProposedRect:NULL context:nil hints:nil]);
-                          }];
-            }
-            uint32_t d = ++gThumbDone;
-            if (d % (pass ? 8 : 64) == 0 || d == m)
-              pushAsync((GrEvent){EvIndex, 0, d, m, 0, 0, 0, 0});
-          }
-          dispatch_semaphore_signal(gate);
-        });
-      }
-      dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
-      free(ix);
-      if (gDirty)
-        saveIdx();
-    }
+    // Never walk iCloud on a cache miss. Visible tiles can request a
+    // larger image in requestMid, and only the active viewer loads detail.
+    NSMutableIndexSet *missing = [NSMutableIndexSet new];
+    for (uint32_t i = 0; i < n; i++)
+      if (!(row(i)->flags & FThumb) && idOf(i).length)
+        [missing addIndex:i];
+    uint32_t count = (uint32_t)missing.count;
+    dispatch_semaphore_t gate = dispatch_semaphore_create(12);
+    dispatch_group_t group = dispatch_group_create();
+    [missing enumerateIndexesWithOptions:NSEnumerationReverse usingBlock:^(NSUInteger idx, BOOL *stop) {
+      if (gDraining) { *stop = YES; return; }
+      dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+      dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+          fetchLocal(gAssets[idx], 200, ^(CGImageRef im, BOOL last) {
+            keepThumb((uint32_t)idx, im);
+          });
+          uint32_t d = ++gThumbDone;
+          if (d % 64 == 0 || d == count)
+            pushAsync((GrEvent){EvIndex, 0, d, count});
+        }
+        dispatch_semaphore_signal(gate);
+      });
+    }];
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    if (gDirty)
+      saveIdx();
     if (!gDraining) pushAsync((GrEvent){EvLib, 0, 2});
   });
 }
@@ -249,7 +244,6 @@ static void openAssets(NSArray *list, GrAsset * (^fill)(id, GrAsset *)) {
   gAssets = [list mutableCopy];
   gRows = [NSMutableData dataWithLength:MAX(1, n) * sizeof(GrAsset)];
   gTags = [NSMutableArray arrayWithCapacity:n];
-  if (n > 8192 || gDraining) gSmall = sheet(MAX(2, (n + 4095) / 4096));
   NSString *ip = [gData stringByAppendingPathComponent:gDev_ ? @"dev-index.plist" : @"index.plist"];
   NSData *d = [NSData dataWithContentsOfFile:ip];
   gIdx = d ? [NSPropertyListSerialization propertyListWithData:d
@@ -262,22 +256,33 @@ static void openAssets(NSArray *list, GrAsset * (^fill)(id, GrAsset *)) {
   gNextRow = 0;
   for (NSDictionary *e in gIdx.objectEnumerator)
     gNextRow = MAX(gNextRow, [e[@"r"] unsignedIntValue] + 1);
+  gOverviewEdge = overviewEdge(MAX(n, gNextRow));
+  uint32_t bytes = overviewBytes(), cells = 4096 / gOverviewEdge;
+  uint32_t layers = MAX(1, ((uint64_t)n + cells * cells - 1) / (cells * cells));
+  if (gDraining || gSmall.arrayLength != layers)
+    gSmall = sheet(layers);
   if (gFd >= 0)
     close(gFd);
-  gFd = open([gData stringByAppendingPathComponent:gDev_ ? @"dev-thumbs.raw" : @"thumbs.raw"]
-                 .fileSystemRepresentation,
-             O_RDWR | O_CREAT, 0600);
-  struct stat st;
+  // Separate files keep existing 64px caches compatible and make a size
+  // change crash-safe. Never reinterpret rows written at another size.
+  NSString *name = gOverviewEdge == 64 ? @"thumbs.raw" :
+      [NSString stringWithFormat:@"thumbs-%u.raw", gOverviewEdge];
+  if (gDev_) name = [@"dev-" stringByAppendingString:name];
+  gFd = open([gData stringByAppendingPathComponent:name].fileSystemRepresentation, O_RDWR | O_CREAT, 0600);
+  struct stat st = {};
   fstat(gFd, &st);
   uint8_t *m = st.st_size ? mmap(NULL, st.st_size, PROT_READ, MAP_SHARED, gFd, 0) : MAP_FAILED;
   for (uint32_t i = 0; i < n; i++) {
     GrAsset *a = fill(list[i], row(i));
     NSDictionary *e = gIdx[idOf(i)];
-    if (idOf(i).length && e[@"c"] && m != MAP_FAILED && ([e[@"r"] longLongValue] + 1) * ROW <= st.st_size) {
+    uint64_t r = [e[@"r"] unsignedLongLongValue];
+    uint32_t edge = e[@"edge"] ? [e[@"edge"] unsignedIntValue] : 64;
+    if (idOf(i).length && e[@"c"] && e[@"r"] && edge == gOverviewEdge && fitsOverview(r) &&
+        m != MAP_FAILED && (r + 1) * bytes <= st.st_size) {
       a->rgb = [e[@"c"] unsignedIntValue];
       a->hash = [e[@"h"] unsignedLongLongValue];
       a->flags |= FThumb;
-      putSmall(i, m + [e[@"r"] longLongValue] * ROW);
+      putSmall(i, m + r * bytes);
     }
     if (e[@"t"])
       a->flags |= FTags;
@@ -378,7 +383,7 @@ static void requestMid(uint32_t i, uint32_t slot) {
         pushAsync((GrEvent){EvMid, 0, i, slot, 0, 0, 0, 0});
       };
       if (![a isKindOfClass:PHAsset.class]) {
-        fetch(a, res * 4 / 3, NO, ^(CGImageRef im, BOOL l) {
+        fetchLocal(a, res * 4 / 3, ^(CGImageRef im, BOOL l) {
           put(im);
         });
         return;
@@ -401,7 +406,7 @@ static void requestMid(uint32_t i, uint32_t slot) {
                   }];
       if (got || gWant[slot] != i)
         return;
-      fetch(a, res, NO, ^(CGImageRef im, BOOL l) {
+      fetchLocal(a, res, ^(CGImageRef im, BOOL l) {
         put(im);
       });
       o.networkAccessAllowed = YES;
@@ -468,7 +473,7 @@ void gr_tags_start(void) {
         gTagDone++;
         if (row(i)->flags & FTags || !idOf(i).length)
           continue;
-        fetch(gAssets[i], 700, NO, ^(CGImageRef im, BOOL last) {
+        fetchLocal(gAssets[i], 700, ^(CGImageRef im, BOOL last) {
           if (!im)
             return;
           VNImageRequestHandler *h = [[VNImageRequestHandler alloc] initWithCGImage:im options:@{}];
@@ -538,6 +543,7 @@ uint32_t gr_tags(uint32_t i, uint8_t *o, size_t n) {
   return (uint32_t)l;
 }
 #include "organizer.m"
+#include "google.m"
 void gr_delete(const uint32_t *ix, size_t n) {
   NSMutableArray *items = [NSMutableArray arrayWithCapacity:n];
   for (size_t k = 0; k < n; k++)
@@ -546,6 +552,13 @@ void gr_delete(const uint32_t *ix, size_t n) {
   if (!n || items.count != n) {
     push((GrEvent){EvDeleted, 0, 0, 2});
     return;
+  }
+  for (id item in items) {
+    if (![item isKindOfClass:PHAsset.class]) {
+      if (grReviewGoogle(5, ix, n, YES))
+        return;
+      break;
+    }
   }
   confirmDelete(items, YES);
 }

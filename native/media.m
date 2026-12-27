@@ -155,9 +155,11 @@ static void prepareClip(GrMedia *job) {
     });
   };
   if ([job->asset isKindOfClass:NSString.class]) {
+    BOOL opened = job->online;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
       if (!job->cancelled)
-        complete([AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:job->asset]]);
+        complete(opened || localFile(job->asset)
+                     ? [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:job->asset]] : nil);
     });
     return;
   }
@@ -260,7 +262,7 @@ static void prepareImage(GrMedia *job) {
       @autoreleasepool {
         if (job->cancelled)
           return;
-        CGImageRef im = loadImage(job->asset, cap);
+        CGImageRef im = selected || localFile(job->asset) ? loadImage(job->asset, cap) : NULL;
         id<MTLTexture> texture = im && !job->cancelled ? texFromImage(im, cap) : nil;
         if (im)
           CGImageRelease(im);
@@ -309,7 +311,7 @@ static void preparePoster(GrMedia *job) {
       @autoreleasepool {
         if (job->cancelled)
           return;
-        fetch(job->asset, 1200, NO, ^(CGImageRef cg, BOOL last) {
+        fetchLocal(job->asset, 1200, ^(CGImageRef cg, BOOL last) {
           if (cg && !job->cancelled) {
             id<MTLTexture> texture = texFromImage(cg, 1200);
             dispatch_async(dispatch_get_main_queue(), ^{

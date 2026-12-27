@@ -18,9 +18,9 @@ Drag prints around a board, turn one over to see when it was taken, or open a se
 
 ## Install
 
-The [signed and notarized DMG](https://github.com/appsicle/grain/releases/tag/v0.9.2) requires Apple silicon and macOS 15 or newer. Open it and drag Grain into Applications. Press **⌘,** to manage sources.
+The [signed and notarized DMG](https://github.com/appsicle/grain/releases/tag/v0.9.3) requires Apple silicon and macOS 15 or newer. Open it and drag Grain into Applications. Press **⌘,** to manage sources.
 
-Apple Photos follows your Mac’s system photo library, including iCloud if enabled. For Google Photos, choose an unzipped [Takeout export](https://takeout.google.com/settings/takeout/custom/photos). Add a newer export to pick up later changes.
+Apple Photos follows your Mac’s system photo library, including iCloud if enabled. For Google Photos, choose **Open ↗** in Sources to use the web library without downloading it. To bring selected albums into Grain, choose **Import…** and point it at an unzipped [Takeout export](https://takeout.google.com/settings/takeout/custom/photos). Keep the JSON files with the photos.
 
 ## Build from source
 
@@ -42,6 +42,8 @@ Local builds use an ad hoc signature by default. To exercise the board without o
 Grain keeps its catalog, thumbnails and ranking data on your Mac. Disconnecting a source hides its items and leaves cached data in place. With full Photos access, people search can read the local Photos search indexes. Those indexes are undocumented and may change across macOS versions. Grain also uses Vision for local image analysis.
 
 **Deletes and edits in Apple Photos can sync through iCloud.** Grain asks before deleting. You can recover deleted items in Photos under Recently Deleted while they remain there.
+
+**Google Photos handles cloud changes in your browser.** Grain can open an original using the link in its export. To delete a group, select it in Google Photos and confirm Move to trash there. [Google’s API](https://developers.google.com/photos/library/reference/rest) has no photo deletion method. Changes in Google Photos leave the export unchanged.
 
 ## Code
 

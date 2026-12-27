@@ -7,10 +7,12 @@ A photo and video organizer for macOS 15 and up. Built in Blood 0.0.24 with Meta
 Open Sources on the Magnet board or press ⌘, from any view. Pick one or more sources and click Open Grain. You can remove a link later without changing any originals.
 
 - Apple Photos follows the Mac system photo library. Enable iCloud Photos in Photos to see items added on your other devices. Allow Photos access when prompted.
-- Google Photos uses [Takeout](https://takeout.google.com/settings/takeout/custom/photos). Unzip the export, keep the JSON files beside the media, and choose the Google Photos folder. Add future exports to that folder. Grain reads capture times, locations and captions when available. [Google limits ongoing account-wide access](https://developers.google.com/photos/support/updates).
+- Google Photos **Open ↗** uses your signed-in browser without importing the library. You can also choose View → Open Google Photos. For Grain’s timeline and search, export just the albums you want with [Takeout](https://takeout.google.com/settings/takeout/custom/photos). Unzip the export, keep the JSON files beside the media, then click **Import…**. These copies are a snapshot. [Google limits account-wide access](https://developers.google.com/photos/support/updates).
+- On an imported photo or video, **Google Photos ↗** opens the original when the export includes a matching link. You can also select Google items and step through their links. With **Delete in Google…**, check the account and item in Google Photos before you choose Move to trash. For a batch, choose Open library and [select the items in Google Photos](https://support.google.com/photos/answer/6128858?co=GENIE.Platform%3DDesktop&hl=en). The selection does not transfer. Cloud deletions affect synced devices. Grain keeps the local export unchanged.
 - Folders can be on this Mac, a drive or a locally synced service such as Dropbox or OneDrive. Mark cloud files available offline. Grain watches connected folders while open. Save & refresh rescans. First scans read file contents to identify exact duplicates across folders. Apple Photos assets remain separate.
 - The timeline, search, boards, map, viewer and downloads share one catalog. Add `google`, `local` or `apple` to searches. PhotoKit handles Apple edits. Folders are read-only. A mixed selection can download originals but cannot change or delete them. There is no copying between services.
 - New items appear after you leave the viewer, search, selection or cleanup. The cache of thumbnails, recognition and scores stays on this Mac. Disconnecting hides items without clearing that cache.
+- Initial indexing uses previews available on the Mac. Cloud-only items can appear blank until you browse them. The overview uses smaller tiles as the library grows. Each tile size has a separate cache with a 256 MiB write limit. Older caches, search data and original files are separate. The photo viewer keeps its own display resolution.
 
 ## Using Grain
 
@@ -29,7 +31,7 @@ Open Sources on the Magnet board or press ⌘, from any view. Pick one or more s
 - In a set, click Select. From anywhere, ⌘-click individual items. Shift-click to extend a range. ⌘A selects the current results, section or album. On the home strip it selects the full library. Escape clears the selection.
 - Download saves originals to a new folder in the location you choose. Live Photos include a motion clip. Grain retrieves missing originals from iCloud when available. Stop skips queued items and lets the current files finish.
 - Favorite adds the selection to Favorites. Select only favorites to get Unfavorite. Album adds the selection to an existing album or creates one. Open Albums to browse or remove items from an album while keeping the originals.
-- Delete asks you to confirm the photo and video counts. This changes Apple Photos and can sync to other devices. Recover items in Photos under Recently Deleted. Reopen Grain to pick up edits made in other apps.
+- In Apple Photos, Delete asks you to confirm the photo and video counts. This can sync to other devices. Recover items in Photos under Recently Deleted. Reopen Grain to pick up edits made in other apps.
 - Pinch on Earth to zoom from 1× to 12× around the pointer. Drag, flick or use a two-finger scroll to move around. Escape returns to the full globe. Click a city or its thumbnail for the matching photos. The arcs join consecutive photographed places. They are approximate.
 - In Clean up, the short line marks the suggestion. Choose another thumbnail or use the arrows to change it. K keeps a shot, X marks one for removal. Return keeps the displayed shot and any unreviewed favorites, then marks the other remaining shots in the group for removal. Only the separate Delete button asks Photos to remove the marked shots.
 - Choosing a different shot and keeping it adjusts the scoring weights on this Mac. Grain caches ten scores per candidate, without saving face crops or landmarks. Camera direction and eye openness are estimates. No score guarantees the person was looking at the camera.
@@ -47,6 +49,7 @@ export GRAIN_DEV="$HOME/GrainSample"
 bin=out/Grain.app/Contents/MacOS/Grain
 ./tools/actions.sh "$bin" 2>out/actions.log
 ./tools/magnet.sh "$bin" 2>out/magnet.log
+./tools/google.sh "$bin" 2>out/google.log
 python3 tools/timing.py out/actions.log >out/timings.csv
 GRAIN_MUTE=1 GRAIN_BENCH=50000 "$bin"
 # For a separate playback and original export check, use a four-second 640 × 360 clip.

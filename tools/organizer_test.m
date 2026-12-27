@@ -35,6 +35,7 @@ static void pushAsync(GrEvent e) { push(e); }
 static void wake(void) {}
 static NSString *idOf(uint32_t i) { abort(); }
 static BOOL grHasPhotos(void) { abort(); }
+static BOOL grReviewGoogle(uint32_t op, const uint32_t *ix, size_t n, BOOL cleanup) { return NO; }
 #define PHPhotoLibrary NoLibrary
 #include "../native/organizer.m"
 #undef PHPhotoLibrary

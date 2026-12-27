@@ -1,5 +1,5 @@
 // PhotoKit writes always use the immutable item list captured at the click.
-// IDs 1...6 mean download, favorite, unfavorite, add, delete, remove from album.
+// IDs 1...7 mean download, favorite, unfavorite, add, delete, remove from album, open in Google.
 #import <AVKit/AVKit.h>
 static PHAssetCollection *currentAlbum;
 static NSDictionary<NSString *, NSNumber *> *assetIndices;
@@ -9,7 +9,8 @@ static NSOperationQueue *downloads;
 static _Atomic BOOL cancelDownload;
 static _Atomic uint32_t exportDone, exportOK;
 
-static BOOL simulated(void) { return gDev_ || getenv("GRAIN_SCRIPT") || getenv("GRAIN_BENCH"); }
+static BOOL simulated(void) { return gDev_ || getenv("GRAIN_SCRIPT") || getenv("GRAIN_BENCH") || getenv("GRAIN_SHOT"); }
+static BOOL grReviewGoogle(uint32_t op, const uint32_t *ix, size_t n, BOOL cleanup);
 static void doneBulk(uint32_t op, uint32_t status, uint32_t count) {
   pushAsync((GrEvent){17, op, status, count});
 }
@@ -392,9 +393,15 @@ void gr_bulk(uint32_t op, const uint32_t *ix, size_t n) {
   }
   if (op != 1 && !simulated()) {
     for (id item in items) if (![item isKindOfClass:PHAsset.class]) {
+      if (grReviewGoogle(op, ix, n, NO))
+        return;
       doneBulk(op, 5, 0);
       return;
     }
+  }
+  if (op == 7) {
+    doneBulk(op, simulated() ? 3 : 5, 0);
+    return;
   }
   if (op == 1)
     chooseExport(items);

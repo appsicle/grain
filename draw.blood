@@ -319,6 +319,9 @@ fn App.draw_viewer(mut a: App, mut asks: u64) needs { Native } {
     let when = date_text(day_of(a.lib.photos[a.photo].t))
     let what = if c > 0 { "$when   ${a.lib.cities[c - 1].name}" } else { when }
     if a.lib_note.is_empty() { a.lcd(what, r.cx(), r.y + 23.0 - (1.0 - t) * 12.0, t) }
+    if a.lib.photos[a.photo].flags & FROM_GOOGLE != 0 && !a.sel.active && a.lens.to == 1.0 {
+        let _ = a.gel("Google Photos ↗", r.x + 99.0, r.y + 32.0, 63, a.palette.sky, t)
+    }
     if a.lib.photos[a.photo].flags & IS_VIDEO != 0 && a.lens.to == 1.0 && !a.autoplay && !a.scanning {
         if a.movie > 0 { Native.movie_rect(box.x, box.y, box.w, box.h) }
         if a.movie == 0 { a.gel("Play  ${duration_text(a.lib.photos[a.photo].pad)}", r.cx(), r.cy(), 90, a.palette.sky, t) }
@@ -722,18 +725,19 @@ fn App.chips(mut a: App) needs { Native } {
 fn App.warm_text(mut a: App) needs { Native } {
     let i = a.warm
     a.warm += 1
-    let actions: [str; 10] = ["1 selected","Select all","Favorite","Album","Download","Delete","Remove from album","Unfavorite","Click items or Shift-click a range","2 selected"]
-    if i < 10 { let _ = a.measure(actions[i], 13.5, 600.0) }
+    let actions: [str; 13] = ["1 selected","Select all","Favorite","Album","Download","Delete","Remove from album","Unfavorite","Click items or Shift-click a range","2 selected","Google Photos ↗","Delete in Google…","Delete…"]
+    if i < 13 { let _ = a.measure(actions[i], 13.5, 600.0) }
     let buttons: [str; 9] = ["Back","Ice","Black Chrome","Hologram","Cobalt","Ruby","Keep this + favorites, toss others","screenshots","Comparing shots"]
     if i < 9 { let _ = a.measure(buttons[i], 14.5, 600.0); return }
     if i == 9 { let _ = a.measure("Keep  K", 13.5, 600.0); let _ = a.measure("Toss  X", 13.5, 600.0); return }
-    if i - 10 >= a.lib.places.len() { a.warm = 64; return }
-    let p = a.lib.places[i - 10]
+    if i < 13 { let _ = a.measure("Google Photos ↗", 14.5, 600.0); return }
+    if i - 13 >= a.lib.places.len() { a.warm = 64; return }
+    let p = a.lib.places[i - 13]
     let s = a.lib.cities[p.city].name.clone()
     let _ = a.measure(s, 15.0, 600.0)
     let _ = a.measure("$s   ${p.n}", 13.0, 600.0)
     let _ = a.measure("${p.n} ${if p.n == 1 { "item" } else { "items" }}", 12.5, 500.0)
-    if i < 15 { let _ = a.measure(s, 13.5, 600.0) }
+    if i < 18 { let _ = a.measure(s, 13.5, 600.0) }
 }
 
 pub fn App.paint(mut a: App) needs { Native } {
@@ -763,7 +767,7 @@ pub fn App.paint(mut a: App) needs { Native } {
         a.draw_gallery(mut asks)
         a.draw_viewer(mut asks)
         a.draw_rail(mut asks)
-        if a.ready < a.making { a.lcd("Getting previews from iCloud  ${a.ready} of ${a.making}", r.cx(), r.y + r.h - 28.0, 1.0) }
+        if a.ready < a.making { a.lcd("Preparing previews  ${a.ready} of ${a.making}", r.cx(), r.y + r.h - 28.0, 1.0) }
     } else {
         let y = r.cy() - 20.0
         a.part(Rect { x: r.cx() - 46.0, y: y - 110.0, w: 92.0, h: 92.0 }, 0.0, 245.0, 130.0, 0.0, 1.0, 1.0)
@@ -848,19 +852,25 @@ fn App.draw_tools(mut a: App) needs { Native } {
     let save = if compact { "Save" } else { "Download" }
     let fav = if a.sel.favorites == n { if compact { "Unstar" } else { "Unfavorite" } } else { if compact { "Star" } else { "Favorite" } }
     let remove = if compact { "Remove" } else { "Remove from album" }
-    let names: [str; 6] = [all, save, fav, "Album", remove, "Delete"]
-    let ids: [u32; 6] = [81, 82, 83, 84, 86, 85]
+    let google = a.sel.google == n
+    let apple = a.sel.files == 0
+    let manage = if google { "Google Photos ↗" } else { "Album" }
+    let trash = if google { if compact { "Delete…" } else { "Delete in Google…" } } else { "Delete" }
+    let names: [str; 6] = [all, save, fav, manage, remove, trash]
+    let ids: [u32; 6] = [81, 82, 83, if google { 64 } else { 84 }, 86, 85]
+    let enabled: [bool; 6] = [true, true, apple, apple || google, apple && a.album, apple || google]
+    let parts: f32 = 1.0
     let total = a.measure(count, 13.5, 600.0)
     for j in 0..6u64 {
-        if j != 4 || a.album { total += a.measure(names[j], 13.5, 600.0) }
+        if enabled[j] { total += a.measure(names[j], 13.5, 600.0); parts += 1.0 }
     }
-    let pad = ((t.w - total - 12.0) / (if a.album { 7.0 } else { 6.0 })).min(43.0)
+    let pad = ((t.w - total - 12.0) / parts).min(43.0)
     let w = a.measure(count, 13.5, 600.0) + pad
-    let x = mid - (total + pad * (if a.album { 7.0 } else { 6.0 })) * 0.5
+    let x = mid - (total + pad * parts) * 0.5
     let _ = a.say(count, x + w * 0.5, y, 13.5, 600.0, a.palette.accent, 1.0, 0.5)
     x += w
     for j in 0..6u64 {
-        if j == 4 && !a.album { continue }
+        if !enabled[j] { continue }
         let width = a.measure(names[j], 13.5, 600.0) + pad
         a.divider(x,y)
         a.segment(Rect { x: x + 2.0, y: y - 14.0, w: width - 4.0, h: 28.0 }, names[j], ids[j], false, j == 5)

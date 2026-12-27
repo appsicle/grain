@@ -1,3 +1,10 @@
+// The signed-in browser owns the Google session and all cloud changes.
+static void grGoogleLibrary(void) {
+  if (gDev_ || getenv("GRAIN_SCRIPT") || getenv("GRAIN_BENCH") || getenv("GRAIN_SHOT"))
+    return;
+  [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://photos.google.com/"]];
+}
+
 // A real window sheet, so folder and Photos approval stay inside macOS.
 static NSColor *grInk(unsigned rgb) {
   return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
@@ -268,7 +275,7 @@ static void grRefreshLinks(void) { [gConnect refresh]; }
     NSTextField *name = [self label:@[ @"Apple Photos", @"Google Photos", @"Folders" ][j]
                                   x:404
                                   y:108 + 69 * j
-                              width:267
+                              width:j == 1 ? 146 : 237
                                size:16
                              weight:NSFontWeightSemibold
                               color:0x1d1d1f];
@@ -280,6 +287,9 @@ static void grRefreshLinks(void) { [gConnect refresh]; }
     [self.sheet.contentView addSubview:mark];
   }
   self.appleButton = [self button:@"Connect" x:691 y:103 width:105 action:@selector(toggleApple:)];
+  NSButton *web = [self button:@"Open ↗" x:555 y:172 width:88 action:@selector(openGoogle:)];
+  web.accessibilityLabel = @"Open Google Photos in browser";
+  web.toolTip = @"Browse and edit in Google Photos without downloading your library";
   self.folders = @[
     [self button:@"Import…" x:691 y:172 width:105 action:@selector(google:)], [self button:@"Add folder…"
                                                                                          x:691
@@ -333,7 +343,7 @@ static void grRefreshLinks(void) { [gConnect refresh]; }
 - (void)showMark:(NSUInteger)i connected:(BOOL)connected warning:(BOOL)warning {
   NSImageView *mark = self.marks[i];
   mark.hidden = !connected;
-  NSString *title = warning ? @"Check access" : @"Connected";
+  NSString *title = warning ? @"Check access" : i == 1 ? @"Takeout export" : @"Connected";
   mark.image =
       [NSImage imageWithSystemSymbolName:warning ? @"exclamationmark.circle.fill" : @"checkmark.circle.fill"
                 accessibilityDescription:title];
@@ -456,12 +466,12 @@ static void grRefreshLinks(void) { [gConnect refresh]; }
 - (void)folder:(id)sender {
   [self addFolder:NO];
 }
+- (void)openGoogle:(id)sender { grGoogleLibrary(); }
 - (void)google:(id)sender {
   NSAlert *a = [NSAlert new];
-  a.messageText = @"Add Google Photos";
-  a.informativeText = @"1. Export your photos using Google Takeout.\n2. Unzip the files into one folder.\n3. "
-                      @"Choose that folder "
-                      @"here.\n\nTo add newer photos, save a fresh export in the same folder.";
+  a.messageText = @"Import a Google Photos export";
+  a.informativeText = @"Choose just the albums you want in Google Takeout. Unzip them and keep the JSON "
+                      @"files beside your photos. Edits in Google won’t update these copies.";
   [a addButtonWithTitle:@"Choose export folder…"];
   [a addButtonWithTitle:@"Open Google Takeout ↗"];
   [a addButtonWithTitle:@"Cancel"];
