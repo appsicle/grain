@@ -284,9 +284,9 @@ fn App.draw_gallery(mut a: App, mut asks: u64) needs { Native } {
 
 // ---------- one photo
 
-fn App.draw_photo(mut a: App, i: u64, place: u32, box: Rect, fade: f32, zoom: f32, px: f32, py: f32, p: f32, alpha: f32) {
+fn App.draw_photo(mut a: App, i: u64, place: u32, box: Rect, zoom: f32, px: f32, py: f32, p: f32) {
     let c = a.lib.tint[i]
-    a.put(Inst { x: box.x, y: box.y, w: box.w, h: box.h, u0: a.tilt_x * p, v0: a.tilt_y * p, u1: zoom, v1: px, r: c.r, g: c.g, b: c.b, a: alpha, radius: 3.0 + 7.0 * p, mix: fade, fx: py, kind: 6 | place << 8 })
+    a.put(Inst { x: box.x, y: box.y, w: box.w, h: box.h, u0: a.tilt_x * p, v0: a.tilt_y * p, u1: zoom, v1: px, r: c.r, g: c.g, b: c.b, a: 1.0, radius: 3.0 + 7.0 * p, mix: 1.0, fx: py, kind: 6 | place << 8 })
 }
 
 fn App.draw_viewer(mut a: App, mut asks: u64) needs { Native } {
@@ -299,7 +299,7 @@ fn App.draw_viewer(mut a: App, mut asks: u64) needs { Native } {
     if a.other != NONE {
         let o = a.framed(a.other)
         let last = Rect { x: o.x + a.slide_dir * (s - 1.0) * r.w, y: o.y, w: o.w, h: o.h }
-        if a.other_pixels { a.draw_photo(a.other, a.other_place, last, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0) }
+        if a.other_pixels { a.draw_photo(a.other, a.other_place, last, 1.0, 0.0, 0.0, 1.0) }
         else { a.tile(a.other, last, 1.0, 1.0, 1.0, mut asks) }
     }
     let box = blend(a.from, to, p)
@@ -311,14 +311,14 @@ fn App.draw_viewer(mut a: App, mut asks: u64) needs { Native } {
         let gh = (box.h * z).min(r.h - 24.0).max(box.h)
         grown = Rect { x: r.cx() - gw * 0.5, y: box.cy() - gh * 0.5 + (r.cy() - box.cy()) * ((gh - box.h) / (r.h - box.h).max(1.0)), w: gw, h: gh }
     }
-    if a.fade < 1.0 { a.tile(a.photo, box, 1.0, 1.2, 1.0, mut asks) }
     let zx = z * box.w / grown.w
-    a.draw_photo(a.photo, a.place, grown, a.fade, zx, a.pan_x.x, a.pan_y.x, q, if a.has_pixels { a.fade.max(0.02) } else { 0.0 })
+    if a.has_pixels { a.draw_photo(a.photo, a.place, grown, zx, a.pan_x.x, a.pan_y.x, q) }
+    else { a.tile(a.photo, box, 1.0, 1.2, 1.0, mut asks) }
     let t = soft((q - 0.55) / 0.45) * (1.0 - std.f32.clamp((z - 1.0) * 3.0, 0.0, 1.0))
     let c = a.lib.city[a.photo]
     let when = date_text(day_of(a.lib.photos[a.photo].t))
     let what = if c > 0 { "$when   ${a.lib.cities[c - 1].name}" } else { when }
-    a.lcd(what, r.cx(), r.y + 23.0 - (1.0 - t) * 12.0, t)
+    if a.lib_note.is_empty() { a.lcd(what, r.cx(), r.y + 23.0 - (1.0 - t) * 12.0, t) }
     if a.lib.photos[a.photo].flags & IS_VIDEO != 0 && a.lens.to == 1.0 && !a.autoplay && !a.scanning {
         if a.movie > 0 { Native.movie_rect(box.x, box.y, box.w, box.h) }
         if a.movie == 0 { a.gel("Play  ${duration_text(a.lib.photos[a.photo].pad)}", r.cx(), r.cy(), 90, a.palette.sky, t) }
@@ -539,7 +539,7 @@ fn App.draw_clean(mut a: App, mut asks: u64) needs { Native } {
         let g = a.stage()
         for j in 0..2u64 { let o = 12.0 - 6.0 * j.to_f32(); a.put(Inst { x: g.x + o, y: g.y - o, w: g.w - o * 2.0, h: g.h, r: 0.80, g: 0.83, b: 1.0, a: 0.7, radius: 10.0, mix: 1.2, kind: 1 | 2 << 8 }) }
         if !a.staged_ok { a.tile(a.pick, g, 1.0, 0.6, 1.0, mut asks) }
-        if a.staged_ok { a.draw_photo(a.pick, 3, g, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0) }
+        if a.staged_ok { a.draw_photo(a.pick, 3, g, 1.0, 0.0, 0.0, 0.0) }
         if a.pick == a.suggested {
             let why = match a.reason {
                 1 => "Facing camera"

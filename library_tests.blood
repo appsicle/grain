@@ -264,6 +264,21 @@ test "the photo queue excludes clips, deletions and duplicate tiles" {
     assert none.is_empty()
 }
 
+test "Clean up warms both directions in the burst and skips reviewed shots" {
+    let a = App {}
+    a.lib = shelf()
+    a.lib.stacks = [Section { from: 0, n: 5 }, Section { from: 5, n: 2 }]
+    a.lib.mark[1] = 1
+    a.lib.mark[3] = 2
+    a.lib.mark[5] = 3
+    let ids = a.photo_candidates(PhotoPlan { mode: .Clean, focus: 0 })
+    assert ids.len() == 3 && ids[0] == 4 && ids[1] == 2 && ids[2] == 6
+    let back = a.photo_candidates(PhotoPlan { mode: .Clean, focus: 2, direction: -1 })
+    assert back.len() == 3 && back[0] == 0 && back[1] == 4
+    a.stack = 1
+    assert a.photo_candidates(PhotoPlan { mode: .Clean, focus: 6 }).is_empty()
+}
+
 fn board_fixture() -> App {
     let a = App {}
     a.lib = shelf()

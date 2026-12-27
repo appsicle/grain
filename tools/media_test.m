@@ -5,6 +5,8 @@
 @interface FakeManager : NSObject
 @property NSUInteger local, remote, cancellations;
 @property CGSize target;
+@property CGSize localTarget;
+@property PHImageRequestOptionsDeliveryMode delivery;
 @end
 @implementation FakeManager
 - (PHImageRequestID)requestImageForAsset:(id)asset
@@ -15,8 +17,11 @@
   if (options.networkAccessAllowed) {
     self.target = size;
     self.remote++;
-  } else
+  } else {
+    self.localTarget = size;
+    self.delivery = options.deliveryMode;
     self.local++;
+  }
   return (PHImageRequestID)(self.local + self.remote);
 }
 - (void)cancelImageRequest:(PHImageRequestID)request {
@@ -103,6 +108,7 @@ int main(void) {
     gr_nearby(0, 2);
     flushMedia();
     assert(manager.local == 2 && manager.remote == 0);
+    assert(manager.localTarget.width == 1024 && manager.delivery == PHImageRequestOptionsDeliveryModeHighQualityFormat);
     GrMedia *stale = windowJobs[@0];
     GrMedia *missing = windowJobs[@2];
     finishImage(missing, nil);
@@ -158,6 +164,38 @@ int main(void) {
     gr_prefetch(ids, 4);
     flushMedia();
     assert(warmPhotos.count == 0 && windowJobs.count == 1);
-    puts("Window keys, display sizing, local preloads, zoom, cancellation and budget passed");
+    gr_clear_media();
+    flushMedia();
+    photoBudget = 128ull << 20;
+    NSUInteger requests = manager.remote;
+    // An optimized library has a 1024px copy but the next size needs iCloud.
+    // Load previews before refinements. Never request a remote neighbor.
+    gr_prefetch(ids, 3);
+    flushMedia();
+    GrMedia *portrait = windowJobs[@1];
+    id<MTLTexture> preview = tex(768, 1024, 0, MTLPixelFormatBGRA8Unorm, YES);
+    finishImage(portrait, preview);
+    assert(windowJobs[@2]->requested && !portrait->requested);
+    finishImage(windowJobs[@0], nil);
+    assert(portrait->requested && portrait->attempted == 1280 && manager.remote == requests);
+    finishImage(portrait, nil);
+    assert(gr_big(1, 3) == 2 && gBig[3] == preview);
+    flushMedia();
+    assert(manager.remote == requests + 1 && manager.target.width == 1280);
+    gr_big(0, 3);
+    flushMedia();
+    assert(portrait->cancelled && windowJobs[@1]->texture == preview);
+    finishImage(portrait, detail);
+    assert(gr_quick(1, 3) == 2 && gBig[3] == preview);
+    requests = manager.remote;
+    flushMedia();
+    assert(manager.remote == requests && !front->requested);
+    assert(gr_big(1, 3) == 2);
+    flushMedia();
+    finishImage(front, fit);
+    assert(gr_big(1, 3) == 1 && gBig[3] == fit && !front->full);
+    flushMedia();
+    assert(!front->requested && manager.remote == requests + 1);
+    puts("Window keys, display sizing, local preloads, burst previews, zoom, cancellation and budget passed");
   }
 }

@@ -52,7 +52,7 @@ fn refresh(mut a: App, words: bool) needs { Native } {
 }
 
 /// What the pointer is over: the clickable drawn last wins.
-fn App.under(a: App) -> u32 {
+pub fn App.under(a: App) -> u32 {
     let id: u32 = 0
     for h in a.hits { if h.r.has(a.mx, a.my) { id = h.id } }
     if id == 0 && a.on_board() && a.sel.op == 0 {
@@ -372,7 +372,14 @@ fn App.take(mut a: App, e: Event) needs { Native } {
             if !a.sel.active && a.sel.op == 0 && a.photo == NONE && a.out.to == 1.0 && !a.query.is_empty() && a.title == a.query { a.find() }
         }
         9 => { let k = e.b.to_u64(); if a.owner[k] > 0 && (a.owner[k] - 1).to_u64() % a.wrap == e.a.to_u64() { a.born[k] = a.time } }
-        10 => { if e.b == 3 { if e.a.to_u64() == a.staged { a.staged_ok = true } } else if a.photo != NONE && e.a.to_u64() == a.photo && e.b == a.place { a.has_pixels = true; if e.x > 0.5 { a.sharp = true; a.fade = 1.0 } else if a.scanning { a.fade = 1.0 } } }
+        10 => {
+            if e.b == 3 {
+                if e.a.to_u64() == a.staged { a.staged_ok = true }
+            } else if a.photo != NONE && e.a.to_u64() == a.photo && e.b == a.place {
+                a.has_pixels = true
+                if e.x > 0.5 { a.sharp = true }
+            }
+        }
         11 => { let was = a.state; a.state = Native.lib_state(); if a.state == 2 { if was != 2 { load(mut a) }; if e.a == 2 { a.ready = a.lib.photos.len(); a.making = 0; refresh(mut a, true); a.rank_stacks(); if a.mode == .Clean { a.stack = 0; a.next_shot() }; Native.tags_start() } } }
         12 => { a.quit = true }
         13 => { if e.mods == 0 { a.ready = e.a.to_u64(); a.making = e.b.to_u64(); if a.ready % 256 == 0 || a.ready == a.making || a.making < 2000 { refresh(mut a, false) } } else { a.tagged = e.a.to_u64(); if a.tagged % 400 == 0 || a.tagged == e.b.to_u64() { refresh(mut a, true) } } }
@@ -548,6 +555,17 @@ fn App.verify(a: App, name: str, old: u64, chosen: u64, rail: u64, stack: u64, n
         "tilt_earth" => a.lean != zoom
         "whole_earth" => a.earth_scale == 1.0
         "clean" => a.mode == .Clean && a.pick != NONE
+        "anchor" => a.pick == 0
+        "right1" => a.pick == 1
+        "right2" => a.pick == 2
+        "left1" => a.pick == 1
+        "jump8" => a.pick == 8
+        "right9" => a.pick == 9
+        "wrap0" => a.pick == 0
+        "jump5" => a.pick == 5
+        "left4" => a.pick == 4
+        "burst" => a.pick == 5 && a.held_key == 124
+        "settled" => a.held_key == 0 && !a.scanning && a.pick == chosen && a.scan_count > 1
         "choose" => a.manual && chosen != a.pick
         "keep" => chosen != NONE && a.lib.mark[chosen] == 1
         "toss" => a.tossed() > n

@@ -81,6 +81,8 @@ pub fn App.repeat_arrow(mut a: App) needs { Native } {
         a.scanning = true
         a.stop_movie()
         Native.clear_media()
+        a.plan_dirty = true
+        if a.mode == .Clean { a.staged = NONE }
         Native.scan_log(0, 1)
     }
     let previous = if a.mode == .Clean { a.pick } else { a.photo }
@@ -134,6 +136,7 @@ pub struct PhotoPlan {
     first: u64 = 0
     focus: u64 = std.u64.MAX
     viewer: bool = false
+    entering_clean: bool = false
     target: u64 = std.u64.MAX
     direction: i64 = 0
 }
@@ -146,7 +149,44 @@ fn App.candidate(a: App, mut ids: Vec<u32>, i: u64) {
 
 pub fn App.photo_candidates(a: App, p: PhotoPlan) -> Vec<u32> {
     let ids: Vec<u32> = []
-    if a.lib.timeline.is_empty() || p.mode == .Clean || (p.mode == .Globe && !p.grid) { return ids }
+    if a.lib.timeline.is_empty() || (p.mode == .Globe && !p.grid) { return ids }
+    if p.mode == .Clean {
+        if a.stack >= a.lib.stacks.len() { return ids }
+        let s = a.lib.stacks[a.stack]
+        if p.focus < s.from || p.focus >= s.from + s.n { return ids }
+        // Arrows wrap within this burst. K/X jump to the first undecided
+        // photo. Return can take us to a different part of the library.
+        let pos = p.focus - s.from
+        let head = NONE
+        for i in s.from..s.from + s.n {
+            if i != p.focus && a.lib.mark[i] == 0 { head = i; break }
+        }
+        for d in 1..(s.n / 2 + 1) {
+            let right = s.from + (pos + d) % s.n
+            let left = s.from + (pos + s.n - d) % s.n
+            let first = if p.direction < 0 { left } else { right }
+            let second = if p.direction < 0 { right } else { left }
+            if a.lib.mark[first] == 0 { a.candidate(mut ids, first) }
+            if a.lib.mark[second] == 0 { a.candidate(mut ids, second) }
+            if d == 1 { a.candidate(mut ids, head) }
+            if ids.len() >= 22 { break }
+        }
+        if ids.len() < 22 && a.stack + 1 < a.lib.stacks.len() {
+            let next = a.lib.stacks[a.stack + 1]
+            for i in next.from..next.from + next.n {
+                if a.lib.mark[i] == 0 { a.candidate(mut ids, i) }
+                if ids.len() >= 22 { break }
+            }
+        }
+        return ids
+    }
+    if p.entering_clean && !a.lib.stacks.is_empty() {
+        let first = a.lib.stacks[0]
+        for i in first.from..first.from + first.n {
+            if a.lib.mark[i] == 0 { a.candidate(mut ids, i) }
+            if ids.len() >= 12 { break }
+        }
+    }
     a.candidate(mut ids, p.target)
     if p.viewer {
         // During a hold start the next few decodes early enough to finish
@@ -189,13 +229,23 @@ pub fn App.warm_target(mut a: App) needs { Native } {
         if a.plan_dirty { a.plan_dirty = false; Native.clear_media() }
         return
     }
+    if a.mode == .Clean {
+        let p = PhotoPlan { mode: .Clean, focus: a.pick, first: a.stack,
+            direction: if a.held_key == 123 || a.held_key == 126 { -1 } else { 1 } }
+        if !a.plan_dirty && a.warm_plan == p { return }
+        a.plan_dirty = false
+        a.warm_plan = p
+        if a.pick == NONE { Native.clear_media(); a.staged = NONE; return }
+        Native.prefetch(a.photo_candidates(p))
+        return
+    }
     let grid = a.out.to == 1.0
     let viewing = a.photo != NONE && a.lens.to == 1.0
     let target = if a.scanning || a.sel.active || a.fling.abs() > 2.0 || (a.moved > 5.0 && a.down) { NONE } else { a.pointed }
     if a.dwell != target { a.dwell = target; a.dwell_due = a.time + 0.045 }
     if target != NONE && a.time < a.dwell_due && !a.down { a.busy = true; target = NONE }
     let p = PhotoPlan {
-        mode: a.mode, grid, viewer: viewing,
+        mode: a.mode, grid, viewer: viewing, entering_clean: a.under() == 12,
         focus: if viewing { a.photo } else if grid { a.grid_focus } else { NONE },
         first: if grid && !viewing { (a.scroll.max(0.0) / a.cell).floor().to_u64() * a.per } else { 0 },
         direction: if a.scanning { if a.slide_dir < 0.0 { -1 } else { 1 } } else { 0 },

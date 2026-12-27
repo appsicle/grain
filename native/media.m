@@ -22,7 +22,7 @@ static BOOL mediaDirty, scanningPreview;
 static NSOperationQueue *photoDecode, *preloadDecode;
 static uint32_t viewWidth = 2240, viewHeight = 1060;
 static BOOL zoomDetail, memoryPressure;
-enum { MaxWarm = 22, MaxDetail = 8192 };
+enum { MaxWarm = 22, MaxDetail = 8192, PreviewEdge = 1024 };
 static uint32_t candidates[MaxWarm], recent[2] = {UINT32_MAX, UINT32_MAX};
 static size_t candidateCount;
 static NSMutableArray<GrMedia *> *warmPhotos;
@@ -241,16 +241,21 @@ static void finishImage(GrMedia *job, id<MTLTexture> texture) {
 
 static void prepareImage(GrMedia *job) {
   BOOL selected = job == front && !scanningPreview;
+  BOOL detail = selected && zoomDetail;
+  BOOL file = [job->asset isKindOfClass:NSString.class];
   uint32_t original = originalEdge(job->index);
-  uint32_t cap = selected && (zoomDetail || frontSlot == 3) ? original : screenEdge(job->index);
+  // Optimized Photos libraries often have a 1024px derivative locally, but
+  // request the cloud asset even for 1080px. Get that first, then refine.
+  BOOL preview = !file && !detail && !job->texture && !job->localMiss && original > PreviewEdge;
+  uint32_t cap = preview ? PreviewEdge : detail ? original : screenEdge(job->index);
   if (job->requested || job->full || (job->localMiss && !selected) ||
       (cap < original && job->texture && longEdge(job->texture) >= cap) || job->attempted >= cap)
     return;
   job->requested = YES;
   job->attempted = cap;
-  job->online = selected;
+  job->online = selected && !preview;
   NSOperationQueue *queue = selected ? photoDecode : preloadDecode;
-  if ([job->asset isKindOfClass:NSString.class]) {
+  if (file) {
     [queue addOperationWithBlock:^{
       @autoreleasepool {
         if (job->cancelled)
@@ -267,7 +272,7 @@ static void prepareImage(GrMedia *job) {
     return;
   }
   PHImageRequestOptions *opt = [PHImageRequestOptions new];
-  opt.networkAccessAllowed = selected;
+  opt.networkAccessAllowed = job->online;
   opt.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
   opt.resizeMode = PHImageRequestOptionsResizeModeExact;
   CGSize target =
@@ -293,15 +298,13 @@ static void prepareImage(GrMedia *job) {
                              }];
 }
 
-// A small local preview is enough while holding an arrow. Never ask iCloud
-// for intermediate frames. This path also covers the wait for a cloud original.
+// Scrubbing and video posters use the local derivative too. FastFormat can
+// return only 64px, smaller than the image already in the filmstrip.
 static void preparePoster(GrMedia *job) {
-  if (job->texture || job->posterStarted)
+  if (job->texture || job->posterStarted || (!job->video && (!scanningPreview || job->requested)))
     return;
   job->posterStarted = YES;
   if ([job->asset isKindOfClass:NSString.class]) {
-    if (!job->video && !scanningPreview)
-      return;
     [photoDecode addOperationWithBlock:^{
       @autoreleasepool {
         if (job->cancelled)
@@ -319,11 +322,11 @@ static void preparePoster(GrMedia *job) {
     return;
   }
   PHImageRequestOptions *opt = [PHImageRequestOptions new];
-  opt.deliveryMode = PHImageRequestOptionsDeliveryModeFastFormat;
-  opt.resizeMode = PHImageRequestOptionsResizeModeFast;
+  opt.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+  opt.resizeMode = PHImageRequestOptionsResizeModeExact;
   opt.networkAccessAllowed = NO;
   job->poster = [gIM requestImageForAsset:job->asset
-                               targetSize:CGSizeMake(1200, 1200)
+                               targetSize:CGSizeMake(PreviewEdge, PreviewEdge)
                               contentMode:PHImageContentModeAspectFit
                                   options:opt
                             resultHandler:^(NSImage *im, NSDictionary *info) {
@@ -336,7 +339,7 @@ static void preparePoster(GrMedia *job) {
                                   CGImageRef cg = [im CGImageForProposedRect:NULL context:nil hints:nil];
                                   if (!cg)
                                     return;
-                                  id<MTLTexture> texture = texFromImage(cg, 1200);
+                                  id<MTLTexture> texture = texFromImage(cg, PreviewEdge);
                                   dispatch_async(dispatch_get_main_queue(), ^{
                                     publish(job, texture, NO);
                                   });
@@ -430,8 +433,8 @@ static uint32_t selectMedia(uint32_t i, uint32_t slot, BOOL quick) {
   mediaDirty = YES;
   readyBig[slot] = UINT32_MAX;
   finalBig[slot] = NO;
-  if (trace && !quick && slot < 3)
-    fprintf(stderr, "CACHE %s %s\n", front->video ? "video" : "photo",
+  if (trace && (slot == 3 || !quick))
+    fprintf(stderr, "CACHE %s %s\n", quick ? "scrub" : front->video ? "video" : "photo",
             front->video ? (front->playerView ? "hit" : "miss") : (sharp(front) ? "hit" : "miss"));
   if (!front->texture) {
     gBig[slot] = emptyBig;
@@ -452,14 +455,17 @@ static void pumpPhotos(void) {
   for (GrMedia *job in warmPhotos)
     if (job->requested)
       --available;
-  for (GrMedia *job in warmPhotos) {
-    if (available <= 0)
-      break;
-    if (job->requested || job->cancelled || job == front)
-      continue;
-    prepareImage(job);
-    if (job->requested)
-      --available;
+  // Fill the whole strip before upgrading neighbors that already have an image.
+  for (int pass = 0; pass < 2; ++pass) {
+    for (GrMedia *job in warmPhotos) {
+      if (available <= 0)
+        return;
+      if (job->requested || job->cancelled || job == front || (job->texture != nil) != (pass == 1))
+        continue;
+      prepareImage(job);
+      if (job->requested)
+        --available;
+    }
   }
 }
 
@@ -507,7 +513,7 @@ static void flushMedia(void) {
       job->attempted = longEdge(job->texture);
     }
     BOOL revisiting = j == 2 || j == 3;
-    if (revisiting && (!job || !sharp(job)))
+    if (revisiting && (!job || !job->texture))
       continue; // never initiate speculative work just to keep a history
     if (job && [warmPhotos containsObject:job])
       continue;
@@ -515,8 +521,16 @@ static void flushMedia(void) {
     if (cost > remaining)
       continue;
     if (job && job->online && (job->requested || !sharp(job))) {
+      // Cancel work for the old selection without throwing away the local
+      // copy. A late response belongs to the discarded job, never this one.
       discardJob(job);
       [windowJobs removeObjectForKey:@(i)];
+      if (job->texture) {
+        GrMedia *kept = jobFor(i);
+        kept->texture = job->texture;
+        kept->full = job->full;
+        kept->localMiss = job->localMiss;
+      }
     }
     [warmPhotos addObject:jobFor(i)];
     remaining -= cost;

@@ -64,6 +64,7 @@ Generate the local fixtures once with ffmpeg. These checks need a visible macOS 
 ```sh
 ./tools/media_fixture.sh
 ./tools/photos.sh
+./tools/cleanup.sh
 ./tools/media.sh
 GRAIN_DEV="$HOME/GrainSample" ./tools/scan.sh
 ```
@@ -71,5 +72,9 @@ GRAIN_DEV="$HOME/GrainSample" ./tools/scan.sh
 The photo run generates 24 JPEGs with ffmpeg. It checks launch, a 24 MP neighbor, grid clicks, jumps across the filmstrip, revisits and key release. A separate fresh process clicks a search result immediately and verifies a cache miss. The media run uses five distinct 4032 × 3024 JPEGs and three 3840 × 2160 H.264 videos. Use `RUNS=5` to change the repeat count. Scripts expect a 1280 × 860 window on a 2× display. These local measurements exclude iCloud.
 
 Photo time starts at input and ends when Metal presents the expected image at full opacity. The `fit` measurement checks the window-sized image. The `photo` measurement starts at zoom and checks the original pixel dimensions. Both may appear during the opening or zoom motion. With `GRAIN_SHOT=1 ./tools/photos.sh`, OFFSCREEN measures GPU completion only. It never counts as presentation. Video time ends at the first sampled frame when AVKit reports ready for display with a 4K presentation size. A separate row checks that the playhead advanced at least one frame.
+
+The Clean up run generates two groups of 12 MP portrait shots. It measures the initial load separately. After warmup it checks that the fitted photo appears on the first presented frame for arrow presses, reversals, thumbnail jumps, wrapping, key release and advancing to the next group. It also checks that each step during a hold finds a fitted photo ready.
+
+Apple Photos can keep a 1,024-pixel preview on the Mac even when a larger copy requires iCloud. Grain loads these local previews first, then fills in more detail. Only the selected photo can fetch its larger copy from iCloud. Zoom requests the original up to an 8,192-pixel long edge. Available sizes and download times vary by library.
 
 The scan run injects key down and key up, tests acceleration and direction changes, and checks that the center thumbnail follows the open photo on every step. `out/scan-pair.log` covers two favorites and a two-photo date section, wrapping both ways through a library of eight items. The scan clock starts after the initial hold delay. See `out/scan.log` for items, milliseconds and frame counts. The separate `out/scan-hd.log` measures time from release to fitted detail and video playback. A temporary manifest uses the actual sizes of the development sample images. This keeps the small stand-ins separate from the high-resolution checks.

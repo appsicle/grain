@@ -30,14 +30,14 @@ with DSStore.open(str(root/'.DS_Store'),'r') as db:
     assert tuple(db['Grain.app']['Iloc'])==(148,184)
     assert tuple(db['Applications']['Iloc'])==(472,184)
 info=plistlib.loads((root/'Grain.app/Contents/Info.plist').read_bytes())
-assert info['CFBundleIdentifier']=='com.albertzhang.grain' and info['CFBundleVersion']=='15'
+assert info['CFBundleIdentifier']=='com.albertzhang.grain' and info['CFBundleVersion']=='16'
 print(info['CFBundleShortVersionString'], 'build', info['CFBundleVersion'])
 PY
 app="$tmp/Applications/Grain.app"
 ditto "$volume/Grain.app" "$app"
 hdiutil detach "$volume"
 trap - EXIT
-cmp "$app/Contents/Resources/Grain.icns" dmg15/Grain.app/Contents/Resources/Grain.icns
+cmp "$app/Contents/Resources/Grain.icns" dmg16/Grain.app/Contents/Resources/Grain.icns
 codesign --verify --deep --strict --verbose=2 "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=4 "$app"

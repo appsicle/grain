@@ -5,7 +5,7 @@ static NSString *mediaLabel;
 static uint32_t mediaIndex, mediaSlot;
 static BOOL firstVideoFrame, measureOriginal;
 static void beginMedia(uint32_t index, uint32_t slot, BOOL original) {
-  if (!trace || !getenv("GRAIN_DEV") || !getenv("GRAIN_MEDIA") || !actionStart || slot >= 3)
+  if (!trace || !getenv("GRAIN_DEV") || !getenv("GRAIN_MEDIA") || !actionStart || slot >= 4)
     return;
   measureOriginal = original;
   mediaStart = actionStart;

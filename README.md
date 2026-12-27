@@ -18,7 +18,7 @@ Drag prints around a board, turn one over to see when it was taken, or open a se
 
 ## Install
 
-The [signed and notarized DMG](https://github.com/appsicle/grain/releases/tag/v0.9.0) requires Apple silicon and macOS 15 or newer. Open it and drag Grain into Applications. Press **⌘,** to manage sources.
+The [signed and notarized DMG](https://github.com/appsicle/grain/releases/tag/v0.9.1) requires Apple silicon and macOS 15 or newer. Open it and drag Grain into Applications. Press **⌘,** to manage sources.
 
 Apple Photos follows your Mac’s system photo library, including iCloud if enabled. For Google Photos, choose an unzipped [Takeout export](https://takeout.google.com/settings/takeout/custom/photos). Add a newer export to pick up later changes.
 

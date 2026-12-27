@@ -106,7 +106,6 @@ pub struct App {
     place: u32 = 0
     sharp: bool = false
     has_pixels: bool = false
-    fade: f32 = 0.0
     other: u64 = std.u64.MAX
     other_place: u32 = 0
     other_pixels: bool = false
@@ -466,18 +465,17 @@ pub fn App.fresh(mut a: App, i: u64) needs { Native } {
     a.detailed = false
     a.sharp = false
     a.has_pixels = false
-    a.fade = 0.0
     a.zoom = Spring { x: 1.0, to: 1.0, k: 220.0 }
     a.pan_x = Spring { k: 220.0 }
     a.pan_y = Spring { k: 220.0 }
     if a.scanning {
         a.autoplay = false
         let preview = Native.quick(i.to_u32(), a.place)
-        if preview > 0 { a.sharp = preview == 1; a.has_pixels = true; a.fade = 1.0 }
+        if preview > 0 { a.sharp = preview == 1; a.has_pixels = true }
         return
     }
     let status = Native.big(i.to_u32(), a.place)
-    if status > 0 { a.sharp = status == 1; a.has_pixels = true; a.fade = 1.0 }
+    if status > 0 { a.sharp = status == 1; a.has_pixels = true }
     a.warm_sides(i)
     if a.autoplay { a.slide = Spring {}; a.other = NONE }
 
@@ -607,6 +605,7 @@ pub fn App.go(mut a: App, m: Mode) needs { Native } {
 /// Moves to the next undecided shot, then to the next burst.
 pub fn App.rank_stacks(mut a: App) needs { Native } {
     a.lib.find_stacks()
+    a.plan_dirty = true
     let ranges: Vec<u32> = []
     for s in a.lib.stacks { ranges.push(s.from.to_u32()); ranges.push(s.n.to_u32()) }
     Native.rank(ranges)
@@ -806,7 +805,6 @@ pub fn App.tick(mut a: App) needs { Native } {
     if a.zoom.step(dt) { a.busy = true }
     if a.pan_x.step(dt) { a.busy = true }
     if a.pan_y.step(dt) { a.busy = true }
-    if a.has_pixels && a.fade < 1.0 { a.fade = (a.fade + dt * 25.0).min(1.0); a.busy = true }
     if a.photo != NONE {
         let r = a.win()
         let tx = if a.mx < 0.0 || a.zoom.x > 1.05 { 0.0 } else { std.f32.clamp((a.mx - r.cx()) / r.w, -0.5, 0.5) * 0.34 }
