@@ -1,0 +1,842 @@
+/// State, layout and motion. Everything that moves is a spring or an ease on the frame clock,
+/// and `App.busy` says whether another frame is needed, so a still window costs nothing.
+namespace grain
+
+@derive(Copy, Eq) pub enum Mode { Strip, Globe, Clean }
+
+/// A damped spring. `k` is stiffness, `z` damping (1 = no overshoot).
+@derive(Copy)
+pub struct Spring { x: f32 = 0.0, v: f32 = 0.0, to: f32 = 0.0, k: f32 = 170.0, z: f32 = 1.0 }
+
+pub fn Spring.step(mut s: Spring, dt: f32) -> bool {
+    let left = dt
+    while left > 0.0 {
+        let h = left.min(0.004)
+        s.v += (s.k * (s.to - s.x) - 2.0 * s.z * s.k.sqrt() * s.v) * h
+        s.x += s.v * h
+        left -= h
+    }
+    if (s.to - s.x).abs() < 0.0006 && s.v.abs() < 0.004 { s.x = s.to; s.v = 0.0; false } else { true }
+}
+
+@derive(Copy) pub struct Rect { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+pub fn Rect.has(r: Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+pub fn Rect.cx(r: Rect) -> f32 { r.x + r.w * 0.5 }
+pub fn Rect.cy(r: Rect) -> f32 { r.y + r.h * 0.5 }
+pub fn blend(a: Rect, b: Rect, t: f32) -> Rect { Rect { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, w: a.w + (b.w - a.w) * t, h: a.h + (b.h - a.h) * t } }
+
+@derive(Copy) pub struct Cam { x: f32 = 0.0, y: f32 = 0.0, s: f32 = 1.0 }
+@derive(Copy) pub struct Bead { x: f32, y: f32, vx: f32, vy: f32, r: f32, wet: bool = false }
+/// A photo thrown to the keep or toss side while cleaning up.
+@derive(Copy) pub struct Flight { i: u64, from: Rect, toss: bool, t: f32 = 0.0 }
+@derive(Copy) pub struct YearMark { year: i64, col: f32 }
+
+pub struct Sounds { click: u32 = 0, tick: u32 = 0, zoom_in: u32 = 0, zoom_out: u32 = 0, open: u32 = 0, close: u32 = 0, drop: u32 = 0, match_: u32 = 0, key: u32 = 0, keep: u32 = 0, toss: u32 = 0, done: u32 = 0 }
+
+@derive(Copy) pub struct Run { from: u64, n: u64, col: f32 }
+pub struct App {
+    board: Magnet = Magnet {}
+    sel: Selection = Selection {}
+    movie: u32 = 0
+    autoplay: bool = false
+    held_key: u32 = 0
+    pressed_at: f64 = 0.0
+    repeat_at: f64 = 0.0
+    scanning: bool = false
+    scan_count: u32 = 0
+    album: bool = false
+    dense: bool = false
+    runs: Vec<Run> = []
+    captions: Vec<u64> = []
+    warm: u64 = 0
+    lib: Library = Library {}
+    source_update: bool = false
+    state: u32 = 0
+    ready: u64 = 0
+    tagged: u64 = 0
+    mode: Mode = .Strip
+    w: f32 = 1280.0
+    h: f32 = 860.0
+    time: f64 = 0.0
+    dt: f32 = 0.0
+    busy: bool = true
+    quiet: bool = false
+    quit: bool = false
+    // pointer
+    mx: f32 = -999.0
+    my: f32 = -999.0
+    down: bool = false
+    moved: f32 = 0.0
+    grab: u32 = 0
+    // strip
+    rows: u64 = 64
+    col: Vec<f32> = []
+    row: Vec<f32> = []
+    cols: f32 = 1.0
+    years: Vec<YearMark> = []
+    cam: Cam = Cam {}
+    aim: Cam = Cam {}
+    glide: f32 = 9.0
+    intro: f32 = 0.0
+    hover: u64 = std.u64.MAX
+    pointed: u64 = std.u64.MAX
+    warm_plan: PhotoPlan = PhotoPlan {}
+    plan_dirty: bool = true
+    detailed: bool = false
+    dwell: u64 = std.u64.MAX
+    dwell_due: f64 = 0.0
+    hot: Spring = Spring { k: 260.0 }
+    // gallery: the photos that flew out of the strip
+    shown: Vec<u64> = []
+    title: str = ""
+    note: str = ""
+    out: Spring = Spring { k: 46.0, z: 1.05 }
+    lit: Vec<u8> = []
+    scroll: f32 = 0.0
+    fling: f32 = 0.0
+    cell: f32 = 120.0
+    per: u64 = 1
+    // search
+    query: str = ""
+    typing: bool = false
+    // viewer
+    photo: u64 = std.u64.MAX
+    lens: Spring = Spring { k: 150.0, z: 0.86 }
+    from: Rect = Rect {}
+    place: u32 = 0
+    sharp: bool = false
+    has_pixels: bool = false
+    fade: f32 = 0.0
+    other: u64 = std.u64.MAX
+    other_place: u32 = 0
+    other_pixels: bool = false
+    grid_focus: u64 = std.u64.MAX
+    scrub_due: f64 = 0.0
+    rail_dx: f32 = 0.0
+    slide: Spring = Spring { k: 190.0, z: 0.95 }
+    slide_dir: f32 = 1.0
+    zoom: Spring = Spring { x: 1.0, to: 1.0, k: 220.0 }
+    pan_x: Spring = Spring { k: 220.0 }
+    pan_y: Spring = Spring { k: 220.0 }
+    tilt_x: f32 = 0.0
+    tilt_y: f32 = 0.0
+    // 256 px copies in the GPU sheet
+    slot_of: Vec<u32> = []
+    fine_of: Vec<u32> = []
+    making: u64 = 0
+    owner: Vec<u32> = []
+    used: Vec<u64> = []
+    born: Vec<f64> = []
+    turn: u64 = 0
+    // globe
+    spin: f32 = 1.9
+    lean: f32 = 0.45
+    spin_v: f32 = 0.0
+    lean_v: f32 = 0.0
+    last_drag: f64 = 0.0
+    place_down: u32 = 0
+    earth_scale: f32 = 1.0
+    rise: Spring = Spring { k: 60.0, z: 0.9 }
+    // clean up
+    pending_delete: Vec<u32> = []
+    stack: u64 = 0
+    pick: u64 = 0
+    flights: Vec<Flight> = []
+    suggested: u64 = std.u64.MAX
+    reason: u32 = 0
+    manual: bool = false
+    finish: u32 = 0
+    palette: Palette = Palette {}
+    // tank and dial
+    beads: Vec<Bead> = []
+    wave: Vec<f32> = []
+    wave_v: Vec<f32> = []
+    slosh: f32 = 0.0
+    calm: f32 = 0.0
+    angle: f32 = 0.0
+    ticked: f32 = 0.0
+    dial_a: f32 = 0.0
+    press: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    snd: Sounds = Sounds {}
+    list: Vec<Inst> = []
+    hits: Vec<Hit> = []
+    /// Photos with their own thumbnail; stress tests repeat them.
+    wrap: u64 = 1
+    staged: u64 = std.u64.MAX
+    staged_ok: bool = false
+    lib_note: str = ""
+}
+
+/// Something clickable drawn this frame.
+@derive(Copy) pub struct Hit { r: Rect, id: u32 }
+
+pub const NONE: u64 = std.u64.MAX
+/// 1024 slots of 256 px, then 128 of 512 px.
+pub const MIDS: u64 = 1024
+pub const SLOTS: u64 = 1152
+
+pub fn rnd(n: f32) -> f32 { let s = (n * 127.1 + 3.7).sin() * 43758.547; s - s.floor() }
+pub fn ease(t: f32) -> f32 { let x = std.f32.clamp(t, 0.0, 1.0); x * x * (3.0 - 2.0 * x) }
+pub fn soft(t: f32) -> f32 { let x = 1.0 - std.f32.clamp(t, 0.0, 1.0); 1.0 - x * x * x }
+
+pub fn App.win(a: App) -> Rect { Rect { x: 28.0, y: 82.0, w: a.w - 56.0, h: a.h - 208.0 } }
+pub fn App.slot(a: App) -> Rect { Rect { x: 262.0, y: 28.0, w: a.w - 302.0, h: 36.0 } }
+pub fn App.tank(a: App) -> Rect { Rect { x: 234.0, y: a.h - 92.0, w: a.w - 396.0, h: 62.0 } }
+pub fn App.dial_at(a: App) -> Rect { Rect { x: a.w - 128.0, y: a.h - 105.0, w: 88.0, h: 88.0 } }
+pub fn App.button(a: App, i: u64) -> Rect { Rect { x: 36.0 + i.to_f32() * 55.0, y: a.h - 88.0, w: 54.0, h: 54.0 } }
+pub fn App.gem(a: App, i: u64) -> Rect { Rect { x: 38.0 + i.to_f32() * 22.0, y: 38.0, w: 16.0, h: 16.0 } }
+
+pub fn App.play(a: App, id: u32, gain: f32, rate: f32) needs { Native } {
+    if a.quiet { return }
+    let pan = std.f32.clamp((a.mx / a.w - 0.5) * 0.9, -0.5, 0.5)
+    Native.sound(id, gain, rate, if a.mx < 0.0 { 0.0 } else { pan })
+}
+
+pub fn App.show_suggestions(a: App) -> bool {
+    a.state == 2 && a.typing && a.query.is_empty() && !a.lib.photos.is_empty() && !a.sel.active && a.sel.op == 0
+}
+
+pub fn App.suggestions(a: App) -> Vec<str> {
+    let words: Vec<str> = []
+    if a.lib.photos.is_empty() { return words }
+    for p in a.lib.places {
+        if words.len() == 5 { break }
+        words.push(a.lib.cities[p.city].name.clone())
+    }
+    words.push("${date_of(day_of(a.lib.photos[a.lib.photos.len() - 1].t)).y}")
+    if a.tagged > 0 { words.push("sunset"); words.push("food"); words.push("dog") }
+    words.push("screenshots")
+    words
+}
+
+/// The row sits below Search, above the timeline. Leave room for its shadow
+/// and the top half of the year labels, even when the strip is panned.
+fn App.suggestion_row(a: App) -> Rect {
+    let bar = a.slot()
+    let r = a.win()
+    let top = bar.y + bar.h
+    let height: f32 = 24.0
+    let year_top = a.cam.y - 14.0 - 9.0
+    let room = if a.out.to == 0.0 && !a.on_board() { year_top - top - height - 2.0 } else { 0.0 }
+    let gap = std.f32.clamp((room * 0.5).floor(), 5.0, 24.0)
+    Rect { x: r.x + 16.0, y: top + gap, w: r.w - 32.0, h: height }
+}
+
+pub fn App.year_clearance(a: App) -> f32 {
+    if !a.show_suggestions() { return a.win().y + 10.0 }
+    let row = a.suggestion_row()
+    row.y + row.h + 2.0 + 4.0 + 9.0
+}
+
+pub fn App.suggestion_buttons(a: App, widths: [f32]) -> Vec<Rect> {
+    let row = a.suggestion_row()
+    let buttons: Vec<Rect> = []
+    let gap: f32 = 8.0
+    let text: f32 = 0.0
+    for w in widths {
+        let count = buttons.len().to_f32() + 1.0
+        if text + w + count * 14.0 + (count - 1.0) * gap > row.w { break }
+        text += w
+        buttons.push(Rect { w, y: row.y, h: row.h })
+    }
+    if buttons.is_empty() { return buttons }
+    let count = buttons.len().to_f32()
+    let gaps = (count - 1.0) * gap
+    let pad = ((row.w - text - gaps) / count).min(26.0)
+    let x = row.cx() - (text + gaps + pad * count) * 0.5
+    for k in 0..buttons.len() {
+        buttons[k].x = x
+        buttons[k].w += pad
+        x += buttons[k].w + gap
+    }
+    buttons
+}
+
+// ---------- strip layout
+
+/// Photos fill columns top to bottom, oldest left, with a small gap at each new year.
+pub fn App.layout(mut a: App) {
+    let n = a.lib.photos.len()
+    let r = a.win()
+    let tall = r.h - 84.0
+    let ideal = ((r.w - 32.0) * tall / (n.to_f32() * 1.03 + 1.0)).sqrt()
+    a.rows = std.f32.clamp((tall / ideal.min(90.0)).floor(), 4.0, 400.0).to_u64()
+    a.col.clear()
+    a.row.clear()
+    a.years.clear()
+    a.runs.clear()
+    let c: f32 = 0.0
+    let q: u64 = 0
+    let was: i64 = 0
+    for i in 0..n {
+        let y = date_of(day_of(a.lib.photos[i].t)).y
+        if y != was {
+            if i > 0 { c += if q > 0 { 1.5 } else { 0.5 }; q = 0 }
+            a.years.push(YearMark { year: y, col: c })
+            was = y
+        }
+        if q == 0 { a.runs.push(Run { from: i, n: 0, col: c }) }
+        let last = a.runs.len() - 1
+        a.runs[last].n += 1
+        a.col.push(c)
+        a.row.push(q.to_f32())
+        q += 1
+        if q == a.rows { q = 0; c += 1.0 }
+    }
+    a.captions.clear()
+    for k in 0..a.lib.sections.len() {
+        let t = a.lib.sections[k]
+        if t.city != 0 && t.n.to_f32() >= n.to_f32() * 0.006 { a.captions.push(k) }
+    }
+    a.cols = c + 1.0
+    a.aim = a.home()
+    a.cam = a.aim
+}
+
+pub fn App.lower_col(a: App, x: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = a.col.len()
+    while lo < hi { let m = (lo + hi) / 2; if a.col[m] < x { lo = m + 1 } else { hi = m } }
+    lo
+}
+
+pub fn App.fit(a: App) -> f32 { let r = a.win(); ((r.w - 32.0) / a.cols).min((r.h - 84.0) / a.rows.to_f32()) }
+
+pub fn App.home(a: App) -> Cam { a.held(Cam { x: 0.0, y: 0.0, s: 0.0 }) }
+
+/// Keeps the strip inside the window.
+pub fn App.held(a: App, c: Cam) -> Cam {
+    let r = a.win()
+    let s = std.f32.clamp(c.s, a.fit(), std.f32.max(256.0, a.fit()))
+    let w = a.cols * s
+    let h = a.rows.to_f32() * s
+    let x = if w <= r.w - 24.0 { r.x + (r.w - w) * 0.5 } else { std.f32.clamp(c.x, r.x + r.w - 16.0 - w, r.x + 16.0) }
+    let y = if h <= r.h - 80.0 { r.y + (r.h - h) * 0.5 } else { std.f32.clamp(c.y, r.y + r.h - 46.0 - h, r.y + 46.0) }
+    Cam { x, y, s }
+}
+
+pub fn App.level(a: App) -> f32 { std.f32.clamp((a.cam.s / a.fit()).ln() / (std.f32.max(256.0, a.fit() * 1.01) / a.fit()).ln(), 0.0, 1.0) }
+
+pub fn App.zoom_to(mut a: App, s: f32, px: f32, py: f32, now: bool) {
+    let c = if now { a.cam } else { a.aim }
+    let k = std.f32.clamp(s, a.fit(), std.f32.max(256.0, a.fit())) / c.s
+    let next = a.held(Cam { x: px - (px - c.x) * k, y: py - (py - c.y) * k, s: c.s * k })
+    a.aim = next
+    if now { a.cam = next }
+}
+
+// ---------- galleries
+
+pub fn App.columns(mut a: App) {
+    let r = a.win()
+    let n = a.shown.len().to_f32().max(1.0)
+    let want = ((r.w - 60.0) * (r.h - 150.0) / n).sqrt()
+    let size = std.f32.clamp(want, 92.0, 256.0)
+    a.per = ((r.w - 56.0) / size).ceil().to_u64()
+    a.cell = (r.w - 56.0) / a.per.to_f32()
+}
+
+/// Where photo number `k` of the gallery sits.
+pub fn App.gallery_rect(a: App, k: u64) -> Rect {
+    let r = a.win()
+    let c = (k % a.per).to_f32()
+    let q = (k / a.per).to_f32()
+    Rect { x: r.x + 28.0 + c * a.cell + 4.0, y: r.y + 96.0 + q * a.cell + 4.0 - a.scroll, w: a.cell - 8.0, h: a.cell - 8.0 }
+}
+
+pub fn App.scroll_max(a: App) -> f32 { let r = a.win(); (((a.shown.len() + a.per - 1) / a.per).to_f32() * a.cell + 96.0 + 84.0 - r.h).max(0.0) }
+
+pub fn App.gather(mut a: App, move which: Vec<u64>, move title: str, move note: str) needs { Native } {
+    a.board.group = false
+    a.album = false
+    a.dwell = NONE
+    a.grid_focus = NONE
+    a.rail_dx = 0.0
+    a.deselect()
+    if a.photo == NONE {
+        a.end_hold(false)
+        Native.clear_media()
+    }
+    if a.mode == .Globe || (a.board.enabled && a.board.home) { a.out.k = 500.0; a.out.z = 1.0 }
+    a.set_grid(move which, move title, move note)
+    a.out.x = 0.0
+    a.out.v = 0.0
+    a.out.to = 1.0
+    if a.shown.is_empty() { a.out.x = 1.0; return }
+    a.play(a.snd.match_, 0.5, 1.0)
+    let drops = (a.shown.len().to_f32().sqrt() / 1.7).ceil().min(9.0).to_u64()
+    for k in 0..drops { a.drop(0.5 + (rnd(a.time.to_f32() + k.to_f32()) - 0.5) * 0.8, 0.0 - k.to_f32() * 16.0) }
+}
+
+/// While paging, update just the old and new sections. Avoid replaying the opening effect.
+fn App.set_grid(mut a: App, move which: Vec<u64>, move title: str, move note: str) {
+    a.plan_dirty = true
+    for i in a.shown { a.lit[i] = 0 }
+    a.shown = move which
+    for i in a.shown { a.lit[i] = 1 }
+    a.title = move title
+    a.note = move note
+    a.scroll = 0.0
+    a.fling = 0.0
+    a.columns()
+}
+
+pub fn App.gather_section(mut a: App, q: u64, follow: bool) needs { Native } {
+    let s = a.lib.sections[q]
+    let which: Vec<u64> = []
+    for i in s.from..s.from + s.n { if a.lib.mark[i] != 3 { which.push(i) } }
+    let when = range_text(day_of(a.lib.photos[s.from].t), day_of(a.lib.photos[s.from + s.n - 1].t))
+    let title = if s.city > 0 { a.lib.cities[s.city - 1].name.clone() } else { when.clone() }
+    let n = which.len()
+    let count = "$n ${if n == 1 { "item" } else { "items" }}"
+    let note = if s.city > 0 { "$when   $count" } else { count }
+    if follow {
+        a.set_grid(move which, move title, move note)
+        a.out.x = 1.0
+        a.out.v = 0.0
+    } else { a.gather(move which, move title, move note) }
+}
+
+pub fn App.release(mut a: App) needs { Native } {
+    a.album = false
+    a.deselect()
+    if a.out.to == 0.0 { return }
+    a.end_hold(false)
+    a.plan_dirty = true
+    Native.clear_media()
+    a.out.to = 0.0
+    a.play(a.snd.close, 0.5, 1.0)
+}
+
+pub fn App.find(mut a: App) needs { Native } {
+    if a.query.trim().is_empty() { a.release(); return }
+    let hits = a.lib.lookup(a.query)
+    let same = hits.len() == a.shown.len() && a.out.to == 1.0
+    if same { for i in 0..hits.len() { if hits[i] != a.shown[i] { same = false; break } } }
+    let n = hits.len()
+    let note = if n == 0 { "Nothing yet" } else { "$n ${if n == 1 { "item" } else { "items" }}" }
+    if same { a.title = a.query.clone(); a.note = move note; return }
+    let was = a.out.x
+    a.gather(move hits, a.query.clone(), move note)
+    if was > 0.6 { a.out.x = 0.55 }
+}
+
+// ---------- viewer
+
+pub fn App.home_rect(a: App, i: u64) -> Rect {
+    if a.out.to == 1.0 {
+        let k = a.position(i)
+        if k != NONE { return a.gallery_rect(k) }
+        // Outside a filter, open and close on the filmstrip instead of the hidden main view.
+        let r = a.win()
+        return Rect { x: r.cx() - 22.0, y: r.y + r.h - 63.0, w: 44.0, h: 44.0 }
+    }
+    if a.board.enabled && a.board.home && a.mode == .Strip {
+        for p in a.board.prints { if p.id.to_u64() == i { return a.paper_rect(p) } }
+        let r = a.win()
+        return Rect { x: r.cx()-22.0, y: r.y+r.h-63.0, w: 44.0, h: 44.0 }
+    }
+    Rect { x: a.cam.x + a.col[i] * a.cam.s, y: a.cam.y + a.row[i] * a.cam.s, w: a.cam.s, h: a.cam.s }
+}
+
+pub fn App.framed(a: App, i: u64) -> Rect {
+    let r = a.win()
+    let p = a.lib.photos[i]
+    let k = ((r.w - 120.0) / p.w.to_f32().max(1.0)).min((r.h - 122.0) / p.h.to_f32().max(1.0))
+    let w = p.w.to_f32().max(1.0) * k
+    let h = p.h.to_f32().max(1.0) * k
+    Rect { x: r.cx() - w * 0.5, y: r.y + (r.h - 34.0 - h) * 0.5, w, h }
+}
+
+pub fn App.view(mut a: App, i: u64) needs { Native } {
+    a.follow(i)
+    a.from = a.home_rect(i)
+    a.photo = i
+    a.slide = Spring {}
+    a.lens = Spring { x: 0.0, to: 1.0, k: 150.0, z: 0.84 }
+    a.other = NONE
+    a.fresh(i)
+    a.play(a.snd.open, 0.6, 1.0)
+    a.slosh += 10.0
+}
+
+pub fn App.fresh(mut a: App, i: u64) needs { Native } {
+    a.autoplay = a.lib.photos[i].flags & IS_VIDEO != 0
+    a.place = (a.place + 1) % 3
+    a.detailed = false
+    a.sharp = false
+    a.has_pixels = false
+    a.fade = 0.0
+    a.zoom = Spring { x: 1.0, to: 1.0, k: 220.0 }
+    a.pan_x = Spring { k: 220.0 }
+    a.pan_y = Spring { k: 220.0 }
+    if a.scanning {
+        a.autoplay = false
+        let preview = Native.quick(i.to_u32(), a.place)
+        if preview > 0 { a.sharp = preview == 1; a.has_pixels = true; a.fade = 1.0 }
+        return
+    }
+    let status = Native.big(i.to_u32(), a.place)
+    if status > 0 { a.sharp = status == 1; a.has_pixels = true; a.fade = 1.0 }
+    a.warm_sides(i)
+    if a.autoplay { a.slide = Spring {}; a.other = NONE }
+
+}
+
+pub fn App.leave(mut a: App) needs { Native } {
+    if a.photo == NONE || a.lens.to == 0.0 { return }
+    a.grid_focus = if a.out.to == 1.0 && a.lit[a.photo] == 1 { a.photo } else { NONE }
+    a.from = a.home_rect(a.photo)
+    a.end_hold(false)
+    a.plan_dirty = true
+    Native.clear_media()
+    a.stop_movie()
+    a.lens.to = 0.0
+    a.lens.z = 1.0
+    a.lens.k = 190.0
+    a.zoom.to = 1.0
+    a.pan_x.to = 0.0
+    a.pan_y.to = 0.0
+    a.play(a.snd.close, 0.55, 1.0)
+}
+
+/// Preserve the direction of the gesture even when crossing the last item.
+pub fn App.turn_page(mut a: App, by: i64) needs { Native } {
+    if a.photo == NONE || a.lens.to == 0.0 { return }
+    let next = a.adjacent(a.photo, by)
+    if next != NONE && next != a.photo { a.switch_photo(next, by, a.held_key == 0 && !a.scanning) }
+}
+
+/// Clicks choose an absolute position on the same strip used by the arrows.
+pub fn App.jump(mut a: App, i: u64) needs { Native } {
+    if i >= a.lib.photos.len() || a.lib.mark[i] == 3 { return }
+    a.rail_dx = 0.0
+    if a.photo == NONE || a.lens.to == 0.0 { a.view(i); return }
+    let n = a.lib.timeline.len().to_i64()
+    let by = (a.lib.rank_of[i].to_i64() - a.lib.rank_of[a.photo].to_i64() + n) % n
+    a.switch_photo(i, if by > n / 2 { by - n } else { by }, false)
+}
+
+/// Date sections track the open photo. Keep searches, albums and explicit selections
+/// intact so closing the viewer returns to exactly the set the user opened.
+pub fn App.follow(mut a: App, i: u64) needs { Native } {
+    if a.out.to != 1.0 { return }
+    if a.lit[i] == 0 {
+        if a.sel.active || !a.query.is_empty() || a.album || a.board.group || a.mode == .Globe { return }
+        a.gather_section(a.lib.section_of[i], true)
+    }
+    a.fling = 0.0
+    let k = a.position(i)
+    if k == NONE { return }
+    let rect = a.gallery_rect(k)
+    let r = a.win()
+    // Scroll in whole rows so that labels and the filmstrip never cut through a tile.
+    let row = (k / a.per).to_f32()
+    let visible = ((r.h - 180.0) / a.cell).floor().max(1.0)
+    if rect.y < r.y + 94.0 { a.scroll = row * a.cell }
+    if rect.y + rect.h > r.y + r.h - 80.0 { a.scroll = (row + 1.0 - visible) * a.cell }
+    a.scroll = std.f32.clamp(a.scroll, 0.0, a.scroll_max())
+}
+
+/// Both search results and sections are in chronological order.
+pub fn App.position(a: App, i: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = a.shown.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if a.shown[m] < i { lo = m + 1 } else { hi = m }
+    }
+    if lo < a.shown.len() && a.shown[lo] == i { lo } else { NONE }
+}
+
+fn App.switch_photo(mut a: App, next: u64, by: i64, swipe: bool) needs { Native } {
+    if next == a.photo { return }
+    a.stop_movie()
+    a.other_pixels = a.has_pixels
+    a.other = if swipe { a.photo } else { NONE }
+    a.lens = Spring { x: 1.0, to: 1.0 }
+    a.from = a.framed(next)
+    a.other_place = a.place
+    a.photo = next
+    a.follow(next)
+    a.slide_dir = if by > 0 { 1.0 } else { -1.0 }
+    // Swipes carry the outgoing shot away. A click or key must show the new
+    // frame with its highlight immediately, even before the next key repeat.
+    a.slide = if swipe { Spring { x: 1.0, k: 170.0, z: 0.92 } } else { Spring {} }
+    a.fresh(next)
+    if a.scanning { return }
+    a.play(a.snd.click, 0.4, if by > 0 { 1.12 } else { 0.94 })
+}
+
+// ---------- modes
+
+pub fn App.go(mut a: App, m: Mode) needs { Native } {
+    a.end_hold(false)
+    a.plan_dirty = true
+    Native.clear_media()
+    a.staged = NONE
+    a.staged_ok = false
+    a.deselect()
+    a.album = false
+    if a.photo != NONE { a.leave() }
+    if m != a.mode {
+        a.out = Spring { k: 46.0, z: 1.05 }
+        a.lens = Spring {}
+        a.photo = NONE
+        a.other = NONE
+        a.query = ""
+        a.fling = 0.0
+        a.hover = NONE
+    }
+    a.typing = false
+    if m == .Clean {
+        a.lib.find_stacks()
+        a.stack = 0
+        a.manual = false
+        a.next_shot()
+    }
+    a.stop_earth()
+    if m == .Globe { a.rise = Spring { x: 0.0, to: 1.0, k: 60.0, z: 0.85 } }
+    if m != .Strip && a.out.to == 1.0 { a.query = ""; a.out.to = 0.0 }
+    if m == .Strip && a.mode == .Strip { a.query = ""; a.release(); a.aim = a.home(); a.glide = 8.0 }
+    if m != a.mode { a.intro = 0.0 }
+    a.mode = m
+    a.slosh += 14.0
+}
+
+/// Moves to the next undecided shot, then to the next burst.
+pub fn App.rank_stacks(mut a: App) needs { Native } {
+    a.lib.find_stacks()
+    let ranges: Vec<u32> = []
+    for s in a.lib.stacks { ranges.push(s.from.to_u32()); ranges.push(s.n.to_u32()) }
+    Native.rank(ranges)
+}
+
+pub fn App.suggest(mut a: App, s: Section) needs { Native } {
+    let result = Native.best(s.from.to_u32(), a.lib.mark.view_of()[s.from..s.from+s.n])
+    a.suggested = NONE
+    a.reason = 0
+    if result != 0 && result != std.u32.MAX {
+        a.suggested = s.from + (result & 16777215).to_u64() - 1
+        a.reason = result >> 24
+    } else if result == std.u32.MAX { a.reason = 9 }
+    if a.suggested != NONE && !a.manual { a.pick = a.suggested }
+}
+
+pub fn App.next_shot(mut a: App) needs { Native } {
+    a.manual = false
+    while a.stack < a.lib.stacks.len() {
+        let s = a.lib.stacks[a.stack]
+        for i in s.from..s.from + s.n {
+            if a.lib.mark[i] == 0 { a.pick = i; a.suggest(s); return }
+        }
+        a.stack += 1
+    }
+    a.pick = NONE
+}
+
+pub fn App.tossed(a: App) -> u64 { let n: u64 = 0; for m in a.lib.mark { if m == 2 { n += 1 } }; n }
+
+pub fn App.stage(a: App) -> Rect {
+    let r = a.win()
+    let p = if a.pick == NONE { Asset { w: 4, h: 3 } } else { a.lib.photos[a.pick] }
+    let k = ((r.w - 360.0) / p.w.to_f32().max(1.0)).min((r.h - 200.0) / p.h.to_f32().max(1.0))
+    let w = p.w.to_f32().max(1.0) * k
+    let h = p.h.to_f32().max(1.0) * k
+    Rect { x: r.cx() - w * 0.5, y: r.y + 58.0 + (r.h - 200.0 - h) * 0.5, w, h }
+}
+
+pub fn App.decide(mut a: App, toss: bool) needs { Native } {
+    if a.pick == NONE { return }
+    if !toss { a.learn_choice() }
+    a.lib.mark[a.pick] = if toss { 2 } else { 1 }
+    a.flights.push(Flight { i: a.pick, from: a.stage(), toss })
+    a.play(if toss { a.snd.toss } else { a.snd.keep }, 0.6, 1.0)
+    a.next_shot()
+}
+
+fn App.learn_choice(a: App) needs { Native } {
+    if !a.manual || a.suggested == NONE || a.suggested == a.pick { return }
+    let first = a.lib.stacks[a.stack].from
+    Native.prefer(first.to_u32(), (a.pick - first).to_u32(), (a.suggested - first).to_u32())
+}
+
+/// Keep the displayed shot. Never auto-toss favorites, or act on an unseen pending suggestion.
+pub fn App.keep_best(mut a: App) needs { Native } {
+    if a.pick == NONE { return }
+    let s = a.lib.stacks[a.stack]
+    if a.suggested == NONE && !a.manual { return }
+    a.learn_choice()
+    let best = a.pick
+    let r = a.stage()
+    for i in s.from..s.from + s.n {
+        if a.lib.mark[i] != 0 { continue }
+        let keep = i == best || a.lib.photos[i].flags & IS_FAVORITE != 0
+        a.lib.mark[i] = if keep { 1 } else { 2 }
+        a.flights.push(Flight { i, from: r, toss: !keep, t: 0.0 - (i - s.from).to_f32() * 0.12 })
+    }
+    a.play(a.snd.keep, 0.6, 1.0)
+    a.next_shot()
+}
+
+// ---------- liquid metal
+
+pub fn App.drop(mut a: App, where: f32, y: f32) {
+    if a.board.enabled { return }
+    a.calm = 0.0
+    if a.beads.len() > 40 { let first: Vec<Bead> = []; for k in 1..a.beads.len() { first.push(a.beads[k]) }; a.beads = move first }
+    let t = a.tank()
+    a.beads.push(Bead { x: 34.0 + where * (t.w - 68.0), y: y - 12.0, vx: (rnd(a.time.to_f32() * 3.0 + where) - 0.5) * 60.0, vy: 90.0, r: 12.0 + rnd(where * 31.0) * 3.5 })
+}
+
+pub fn App.step_tank(mut a: App) needs { Native } {
+    if a.calm >= 0.4 && a.slosh.abs() < 0.01 { return }
+    let t = a.tank()
+    let top = t.h * 0.26
+    a.slosh *= (0.0 - a.dt * 6.5).exp()
+    let steps = std.f32.clamp((a.dt * 240.0).round(), 1.0, 8.0).to_u64()
+    let d = a.dt / steps.to_f32()
+    let energy: f32 = 0.0
+    for _ in 0..steps {
+        for i in 0..96u64 {
+            let l = a.wave[if i == 0 { 0 } else { i - 1 }]
+            let r = a.wave[if i == 95 { 95 } else { i + 1 }]
+            a.wave_v[i] += (((l + r) * 0.5 - a.wave[i]) * 2600.0 - a.wave[i] * 60.0 + a.slosh * (i.to_f32() - 47.5) / 47.5 * 26.0) * d
+            a.wave_v[i] *= 1.0 - 1.9 * d
+        }
+        for i in 0..96u64 { a.wave[i] = std.f32.clamp(a.wave[i] + a.wave_v[i] * d, -11.0, 11.0) }
+        for b in 0..a.beads.len() {
+            let p = a.beads[b]
+            let wet = p.y > top
+            if wet && !p.wet {
+                let k = std.f32.clamp(p.x / t.w * 95.0, 1.0, 94.0).to_u64()
+                a.wave_v[k] += 170.0
+                a.wave_v[k - 1] += 90.0
+                a.wave_v[k + 1] += 90.0
+                a.play(a.snd.drop, 0.30, 0.82 + rnd(p.x) * 0.5)
+            }
+            p.wet = wet
+            p.vy += (if wet { 420.0 } else { 1300.0 }) * d
+            p.vx += a.slosh * (if wet { 26.0 } else { 6.0 }) * d
+            let drag = if wet { (0.0 - 3.4 * d).exp() } else { 1.0 }
+            p.vx *= drag
+            p.vy *= drag
+            p.x += p.vx * d
+            p.y += p.vy * d
+            if p.y > t.h - p.r - 3.0 { p.y = t.h - p.r - 3.0; p.vy *= -0.28; p.vx *= 1.0 - 2.2 * d }
+            let half = t.h * 0.5
+            let end = if p.x < half { half } else if p.x > t.w - half { t.w - half } else { p.x }
+            let dx = p.x - end
+            let dy = p.y - half
+            let m = (dx * dx + dy * dy).sqrt()
+            if dx != 0.0 && m > half - 3.0 - p.r && p.y > 0.0 {
+                let nx = dx / m
+                let ny = dy / m
+                let over = m - (half - 3.0 - p.r)
+                p.x -= nx * over
+                p.y -= ny * over
+                let v = p.vx * nx + p.vy * ny
+                if v > 0.0 { p.vx -= 1.3 * v * nx; p.vy -= 1.3 * v * ny }
+            }
+            a.beads[b] = p
+        }
+        for i in 0..a.beads.len() {
+            for j in i + 1..a.beads.len() {
+                let p = a.beads[i]
+                let q = a.beads[j]
+                let dx = q.x - p.x
+                let dy = q.y - p.y
+                if dx.abs() >= p.r + q.r || dy.abs() >= p.r + q.r { continue }
+                let m = (dx * dx + dy * dy).sqrt().max(0.01)
+                let over = p.r + q.r - m
+                if over <= 0.0 { continue }
+                let nx = dx / m
+                let ny = dy / m
+                p.x -= nx * over * 0.5
+                p.y -= ny * over * 0.5
+                q.x += nx * over * 0.5
+                q.y += ny * over * 0.5
+                let v = (q.vx - p.vx) * nx + (q.vy - p.vy) * ny
+                if v < 0.0 { p.vx += v * nx * 0.62; p.vy += v * ny * 0.62; q.vx -= v * nx * 0.62; q.vy -= v * ny * 0.62 }
+                a.beads[i] = p
+                a.beads[j] = q
+            }
+        }
+    }
+    for b in a.beads { energy += b.vx.abs() + (if b.vy.abs() > 14.0 { b.vy.abs() } else { 0.0 }) }
+    for v in a.wave_v { energy += v.abs() * 0.1 }
+    a.calm = if energy > 9.0 || a.slosh.abs() > 0.2 { 0.0 } else { a.calm + a.dt }
+    if a.calm < 0.4 { a.busy = true }
+}
+
+// ---------- one tick
+
+pub fn App.tick(mut a: App) needs { Native } {
+    a.busy = false
+    if a.board.enabled {
+        if a.board.flip.step(a.dt) { a.busy = true }
+        else if a.board.flip.to == 0.0 { a.board.reverse = NONE }
+        if a.board.lift.step(a.dt) { a.busy = true }
+        if a.board.tilt.step(a.dt) { a.busy = true }
+        if a.board.reveal.step(a.dt) { a.busy = true }
+    }
+    a.repeat_arrow()
+    a.warm_target()
+    if a.photo != NONE && a.lens.to == 1.0 && !a.scanning && !a.detailed && a.zoom.to > 1.04 && a.lib.photos[a.photo].flags & IS_VIDEO == 0 {
+        a.detailed = true
+        Native.detail(a.photo.to_u32())
+    }
+    let dt = a.dt
+    let k = 1.0 - (0.0 - dt * a.glide).exp()
+    let was = a.cam.s
+    a.cam.x += (a.aim.x - a.cam.x) * k
+    a.cam.y += (a.aim.y - a.cam.y) * k
+    a.cam.s += (a.aim.s - a.cam.s) * k
+    if (a.aim.s - a.cam.s).abs() > 0.002 * a.aim.s || (a.aim.x - a.cam.x).abs() + (a.aim.y - a.cam.y).abs() > 0.25 { a.busy = true } else { a.cam = a.aim }
+    if a.grab != 3 && a.cam.s > 0.0 && was > 0.0 { a.angle += (a.cam.s / was).ln() * 1.15 }
+    if a.intro < 1.0 { a.intro = (a.intro + dt / 1.1).min(1.0); a.busy = true }
+    if a.hot.step(dt) { a.busy = true }
+    if a.out.step(dt) { a.busy = true }
+    if a.lens.step(dt) { a.busy = true } else if a.lens.to == 0.0 && a.photo != NONE { a.photo = NONE; a.other = NONE }
+    if a.slide.step(dt) { a.busy = true } else { a.other = NONE }
+    if a.autoplay && a.photo != NONE && a.lens.to == 1.0 && a.held_key == 0 {
+        a.autoplay = false
+        a.movie_button()
+    }
+    if a.zoom.step(dt) { a.busy = true }
+    if a.pan_x.step(dt) { a.busy = true }
+    if a.pan_y.step(dt) { a.busy = true }
+    if a.has_pixels && a.fade < 1.0 { a.fade = (a.fade + dt * 25.0).min(1.0); a.busy = true }
+    if a.photo != NONE {
+        let r = a.win()
+        let tx = if a.mx < 0.0 || a.zoom.x > 1.05 { 0.0 } else { std.f32.clamp((a.mx - r.cx()) / r.w, -0.5, 0.5) * 0.34 }
+        let ty = if a.mx < 0.0 || a.zoom.x > 1.05 { 0.0 } else { std.f32.clamp((a.my - r.cy()) / r.h, -0.5, 0.5) * 0.30 }
+        let e = 1.0 - (0.0 - dt * 7.0).exp()
+        if (tx - a.tilt_x).abs() + (ty - a.tilt_y).abs() > 0.0008 { a.busy = true }
+        a.tilt_x += (tx - a.tilt_x) * e
+        a.tilt_y += (ty - a.tilt_y) * e
+    }
+    if a.fling.abs() > 2.0 { a.scroll += a.fling * dt; a.fling *= (0.0 - dt * 5.0).exp(); a.busy = true }
+    let edge = std.f32.clamp(a.scroll, 0.0, a.scroll_max())
+    if (edge - a.scroll).abs() > 0.3 && !a.down { a.scroll += (edge - a.scroll) * (1.0 - (0.0 - dt * 14.0).exp()); a.busy = true }
+    if a.mode == .Globe {
+        if a.rise.step(dt) { a.busy = true }
+        a.coast_earth(dt)
+    }
+    if !a.flights.is_empty() {
+        let kept: Vec<Flight> = []
+        let land: Vec<bool> = []
+        for f in a.flights { let g = f; g.t += dt / 0.42; if g.t < 1.0 { kept.push(g) } else { land.push(g.toss) } }
+        a.flights = move kept
+        for toss in land { a.drop(if toss { 0.72 } else { 0.28 }, 0.0) }
+        a.busy = true
+    }
+    for i in 0..6u64 {
+        let on = a.down && a.grab == 10 + i.to_u32()
+        let to: f32 = if on { 1.0 } else { 0.0 }
+        if (to - a.press[i]).abs() > 0.004 { a.press[i] += (to - a.press[i]) * (1.0 - (0.0 - dt * 26.0).exp()); a.busy = true } else { a.press[i] = to }
+    }
+    let step = (a.angle / 0.32).floor()
+    if step != a.ticked { a.ticked = step; if a.grab == 3 { a.play(a.snd.tick, 0.42, 0.94 + rnd(step) * 0.12); Native.window(3) } }
+    if !a.board.enabled { a.step_tank() }
+}

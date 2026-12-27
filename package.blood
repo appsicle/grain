@@ -1,0 +1,16 @@
+Package {
+    name: "grain"
+    version: "0.9.0"
+    entry: "grain.main"
+    toolchain: "0.0.24"
+    ffi: Ffi {
+        symbols: ["gr_*"]
+        macos: Link {
+            c_sources: ["native/bridge.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c17", "-fobjc-arc", "-O2", "-Wno-deprecated-declarations"]
+            libs: ["sqlite3"]
+            frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "Photos", "Vision", "AVFoundation", "AVKit", "CoreMedia", "Accelerate", "UniformTypeIdentifiers", "CoreServices"]
+        }
+    }
+}

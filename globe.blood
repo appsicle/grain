@@ -1,0 +1,70 @@
+namespace grain
+
+/// Exact inverse of the sphere projection in grain.metal. The anchor is in window points.
+pub fn App.earth_at(a: App, x: f32, y: f32) -> (f32, f32) {
+    let b = a.ball()
+    let u = (x - b.0) / b.2
+    let v = (b.1 - y) / b.2
+    let z = (1.0 - u * u - v * v).max(0.0).sqrt()
+    (std.f32.clamp(v * a.lean.cos() + z * a.lean.sin(), -1.0, 1.0).asin(),
+        a.spin + u.atan2(z * a.lean.cos() - v * a.lean.sin()))
+}
+
+pub fn App.stop_earth(mut a: App) {
+    a.spin_v = 0.0
+    a.lean_v = 0.0
+}
+
+pub fn App.zoom_earth(mut a: App, scale: f32, x: f32, y: f32) {
+    a.stop_earth()
+    let next = std.f32.clamp(scale, 1.0, 12.0)
+    if next == a.earth_scale { return }
+    let b = a.ball()
+    let target = a.earth_at(x, y)
+    let dist = ((x - b.0) * (x - b.0) + (b.1 - y) * (b.1 - y)).sqrt()
+    a.earth_scale = next
+    let r = a.ball().2
+    if dist > b.2 || dist >= r { return }
+    let u = (x - b.0) / r
+    let v = (b.1 - y) / r
+    let z = (1.0 - u * u - v * v).max(0.0).sqrt()
+    // Keep the same longitude and latitude under the pinch as the radius changes.
+    let phi = std.f32.clamp(target.0.sin() / (1.0 - u * u).max(0.00001).sqrt(), -1.0, 1.0).asin()
+    let theta = v.atan2(z)
+    let direct = phi - theta
+    let pole = (if phi > 0.0 { std.f32.PI } else { -std.f32.PI }) - phi - theta
+    let lean = if (pole - a.lean).abs() < (direct - a.lean).abs() { pole } else { direct }
+    a.lean = std.f32.clamp(lean, -1.5707, 1.5707)
+    a.spin = target.1 - u.atan2(z * a.lean.cos() - v * a.lean.sin())
+}
+
+pub fn App.pan_earth(mut a: App, dx: f32, dy: f32, drag: bool) {
+    let r = a.ball().2
+    let vx = (0.0 - dx) / (r * a.lean.cos().max(0.32))
+    let vy = dy / r
+    a.spin += vx
+    a.lean = std.f32.clamp(a.lean + vy, -1.5707, 1.5707)
+    if drag {
+        let dt = a.dt.max(0.008)
+        let cap = 8.0 / a.earth_scale
+        a.spin_v = a.spin_v * 0.52 + 0.48 * std.f32.clamp(vx / dt, 0.0 - cap, cap)
+        a.lean_v = a.lean_v * 0.52 + 0.48 * std.f32.clamp(vy / dt, 0.0 - cap, cap)
+        a.last_drag = a.time
+    } else {
+        // macOS already supplies momentum for two-finger scrolling.
+        a.stop_earth()
+    }
+}
+
+pub fn App.coast_earth(mut a: App, dt: f32) {
+    if a.grab == 4 || a.out.to == 1.0 { return }
+    if a.spin_v.abs() + a.lean_v.abs() < 0.007 / a.earth_scale { a.stop_earth(); return }
+    let fade = (0.0 - dt * 4.2).exp()
+    let step = (1.0 - fade) / 4.2
+    a.spin += a.spin_v * step
+    a.lean = std.f32.clamp(a.lean + a.lean_v * step, -1.5707, 1.5707)
+    if a.lean.abs() >= 1.5707 { a.lean_v = 0.0 }
+    a.spin_v *= fade
+    a.lean_v *= fade
+    a.busy = true
+}

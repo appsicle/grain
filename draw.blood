@@ -1,0 +1,1097 @@
+/// Turns the state into a list of things to paint, back to front. The shell art has a hole where
+/// the photos show through, so photos are drawn first and never need clipping.
+namespace grain
+
+const WHITE: Rgb = Rgb {}
+const DARK: Rgb = Rgb { r: 0.12, g: 0.08, b: 0.28 }
+
+fn App.put(mut a: App, i: Inst) { a.list.push(i) }
+
+fn App.glass(mut a: App, r: Rect, radius: f32, c: Rgb, alpha: f32) {
+    a.put(Inst { x: r.x, y: r.y, w: r.w, h: r.h, r: c.r, g: c.g, b: c.b, a: alpha, radius, mix: 1.4, kind: 1 | 2 << 8 })
+}
+
+pub fn App.measure(a: App, s: str, size: f32, weight: f32) -> f32 needs { Native } {
+    let t = TextBox {}
+    Native.text(std.bytes.of_str(s), size, weight, mut t)
+    t.w
+}
+
+/// Draws one line centred on `y`. `side` is 0 for left, 0.5 for centre, 1 for right.
+fn App.say(mut a: App, s: str, x: f32, y: f32, size: f32, weight: f32, c: Rgb, alpha: f32, side: f32) -> f32 needs { Native } {
+    if s.is_empty() || alpha <= 0.004 { return 0.0 }
+    let t = TextBox {}
+    Native.text(std.bytes.of_str(s), size, weight, mut t)
+    let px = ((x - t.w * side) * 2.0).round() * 0.5
+    let py = ((y - t.h * 0.5) * 2.0).round() * 0.5
+    a.put(Inst { x: px, y: py, w: t.w, h: t.h, u0: t.u0, v0: t.v0, u1: t.u1, v1: t.v1, r: c.r, g: c.g, b: c.b, a: alpha, kind: 3 })
+    t.w
+}
+
+fn App.part(mut a: App, r: Rect, x: f32, y: f32, s: f32, glow: f32, alpha: f32, dim: f32) {
+    a.put(Inst { x: r.x, y: r.y, w: r.w, h: r.h, u0: x / 1200.0, v0: y / 580.0, u1: (x + s) / 1200.0, v1: (y + s) / 580.0, r: dim, g: dim, b: dim, a: alpha, mix: glow, kind: 2 | 1 << 8 })
+}
+
+fn App.line(mut a: App, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: Rgb, al: f32, d: Rgb, be: f32) {
+    a.put(Inst { x: x0, y: y0, w: x1, h: y1, u0: d.r, v0: d.g, u1: d.b, v1: be, r: c.r, g: c.g, b: c.b, a: al, radius: w, kind: 7 })
+}
+
+fn App.glow(mut a: App, x: f32, y: f32, r: f32, c: Rgb, al: f32, power: f32) {
+    a.put(Inst { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0, u0: 0.0, r: c.r, g: c.g, b: c.b, a: al, mix: power, kind: 4 })
+}
+
+/// A glass pill with a label. Returns its width.
+fn App.gel(mut a: App, s: str, cx: f32, cy: f32, id: u32, c: Rgb, alpha: f32) -> f32 needs { Native } {
+    if alpha < 0.005 { return 0.0 }
+    let w = a.measure(s, 14.5, 600.0) + 30.0
+    let hot = Rect { x: cx - w * 0.5, y: cy - 17.0, w, h: 34.0 }.has(a.mx, a.my)
+    let down: f32 = if hot && a.down { 1.0 } else { 0.0 }
+    let r = Rect { x: cx - w * 0.5 + down, y: cy - 17.0 + down * 1.5, w: w - down * 2.0, h: 34.0 - down }
+    let dark = c.r + c.g + c.b < 2.2
+    a.put(Inst { x: r.x - 3.0, y: r.y + 3.0, w: r.w + 6.0, h: r.h + 4.0, r: 0.16, g: 0.10, b: 0.45, a: 0.16 * alpha, radius: 14.0, kind: 1 })
+    a.glass(r, 10.0, c, alpha * (if hot { 1.0 } else { 0.94 }))
+    if hot { a.put(Inst { x: r.x, y: r.y, w: r.w, h: r.h, r: a.palette.accent.r, g: a.palette.accent.g, b: a.palette.accent.b, a: 0.8 * alpha, radius: 10.0, mix: 1.5, kind: 1 | 4 << 8 }) }
+    let _ = a.say(s, cx, cy + down, 14.5, 600.0, if dark { WHITE } else { DARK }, alpha, 0.5)
+    if alpha > 0.5 { a.hits.push(Hit { r, id }) }
+    w
+}
+
+// ---------- sharper copies
+
+/// Slot + 1 of photo `i` in the 256 px or 512 px sheet, and how far it has faded in. Asks for it if needed.
+fn App.copy_of(mut a: App, i: u64, fine: bool, mut asks: u64) -> (f32, f32) needs { Native } {
+    let had = (if fine { a.fine_of[i] } else { a.slot_of[i] }).to_u64()
+    if had > 0 {
+        a.used[had - 1] = a.turn
+        let b = a.born[had - 1]
+        if b < 0.0 { return (0.0, 0.0) }
+        let f = std.f32.clamp(((a.time - b) / 0.18).to_f32(), 0.0, 1.0)
+        if f < 1.0 { a.busy = true }
+        return (had.to_f32(), f)
+    }
+    if asks == 0 { a.busy = true; return (0.0, 0.0) }
+    asks -= 1
+    let old: u64 = 0
+    let at: u64 = std.u64.MAX
+    let lo: u64 = if fine { MIDS } else { 0 }
+    let hi: u64 = if fine { SLOTS } else { MIDS }
+    for k in lo..hi { if a.used[k] < at { at = a.used[k]; old = k } }
+    if at == a.turn { return (0.0, 0.0) }
+    let prev = a.owner[old].to_u64()
+    if prev > 0 { if fine { a.fine_of[prev - 1] = 0 } else { a.slot_of[prev - 1] = 0 } }
+    a.owner[old] = (i + 1).to_u32()
+    if fine { a.fine_of[i] = (old + 1).to_u32() } else { a.slot_of[i] = (old + 1).to_u32() }
+    a.used[old] = a.turn
+    a.born[old] = -1.0
+    Native.mid((i % a.wrap).to_u32(), old.to_u32())
+    (0.0, 0.0)
+}
+
+/// A photo, always the real picture. `show` only fades it in while its preview is still loading.
+fn App.tile(mut a: App, i: u64, r: Rect, show: f32, lift: f32, alpha: f32, mut asks: u64) needs { Native } {
+    let c = a.lib.tint[i]
+    let base: f32 = 0.0
+    let top: f32 = 0.0
+    let f: f32 = 0.0
+    if r.w > 26.0 { let m = a.copy_of(i, false, mut asks); top = m.0; f = m.1 }
+    if r.w > 116.0 { let q = a.copy_of(i, true, mut asks); if q.0 > 0.0 { if f >= 1.0 { base = top }; top = q.0; f = q.1 } }
+    let seen: f32 = if a.lib.photos[i].flags & HAS_THUMB != 0 { 1.0 } else if top > 0.0 { f } else { 0.0 }
+    a.put(Inst { x: r.x, y: r.y, w: r.w, h: r.h, u0: (i % a.wrap).to_f32(), v0: base, u1: top, v1: f, r: c.r, g: c.g, b: c.b, a: alpha, radius: if r.w < 20.0 { 0.0 } else { ((r.w - 20.0) * 0.07).min(9.0) }, mix: seen, fx: lift })
+    if (a.sel.active || a.lib.photos[i].flags & IS_VIDEO != 0) && r.y > 82.0 && r.y + r.h < a.h - 126.0 && r.x > 28.0 && r.x + r.w < a.w - 28.0 {
+        a.badge(i, r, alpha)
+    }
+    let _ = show
+}
+
+// ---------- the strip
+
+fn App.draw_strip(mut a: App, mut asks: u64) needs { Native } {
+    let r = a.win()
+    let s = a.cam.s
+    let out = a.out.x
+    if out >= 0.62 { return }
+    let dim = (1.0 - ease(out / 0.62)) * (1.0 - 0.51 * std.f32.clamp(a.lens.x, 0.0, 1.0) * (if a.photo != NONE { 1.0 } else { 0.0 }))
+    let gap: f32 = if s > 70.0 { 5.0 } else if s > 20.0 { 0.5 + (s - 20.0) * 0.09 } else if s > 6.0 { 0.5 } else { 0.0 }
+    let hot = a.hot.x * (1.0 - std.f32.clamp(out, 0.0, 1.0))
+    let near = a.hover
+    let sect = if near != NONE { a.lib.section_of[near] } else { NONE }
+    let wake = a.intro < 1.0
+    // A settled, dense strip is drawn one column at a time. The shader
+    // samples the very same 64px previews as individual animated tiles.
+    if !wake && s <= 20.0 && a.dense {
+        let lo: f32 = -1.0
+        let hi: f32 = -1.0
+        if sect != NONE { let t = a.lib.sections[sect]; lo = t.from.to_f32(); hi = lo + t.n.to_f32() }
+        for col in a.runs {
+            let x = a.cam.x + col.col * s
+            if x + s < r.x || x > r.x + r.w { continue }
+            a.put(Inst { x, y: a.cam.y, w: s, h: col.n.to_f32() * s, u0: col.from.to_f32(), v0: a.wrap.to_f32(), u1: lo, v1: hi, a: dim, radius: gap, mix: hot, kind: 10 })
+        }
+    } else {
+        let start = a.lower_col((r.x - 60.0 - a.cam.x) / s - 1.0)
+        for i in start..a.lib.photos.len() {
+            if a.lib.mark[i] == 3 { continue }
+            let x = a.cam.x + a.col[i] * s
+            if x > r.x + r.w + 60.0 { break }
+            let y = a.cam.y + a.row[i] * s
+            if y > r.y + r.h + 60.0 || y + s < r.y - 60.0 { continue }
+            if out > 0.001 && i < a.lit.len() && a.lit[i] == 1 { continue }
+            let size = s
+            let cx = x + s * 0.5
+            let cy = y + s * 0.5
+            let alpha = dim
+            let lift: f32 = 0.0
+            if sect != NONE && hot > 0.01 {
+                if a.lib.section_of[i] == sect { lift = 0.10 * hot } else { alpha *= 1.0 - 0.30 * hot }
+            }
+            if wake {
+                let t = ease(a.intro * 1.7 - a.col[i] / a.cols * 0.5 - rnd(i.to_f32()) * 0.2)
+                size *= t
+                cy += (1.0 - t) * (40.0 + 60.0 * rnd(i.to_f32() * 1.7))
+                alpha *= t
+            }
+            if size <= 0.1 || alpha <= 0.001 { continue }
+            let g = gap * (size / s).min(2.0)
+            a.tile(i, Rect { x: cx - (size - g) * 0.5, y: cy - (size - g) * 0.5, w: size - g, h: size - g }, 1.0, lift, alpha, mut asks)
+        }
+    }
+    let quiet = dim * (1.0 - std.f32.clamp((s / a.fit() - 1.6) * 0.8, 0.0, 1.0)) * ease(a.intro * 1.4 - 0.4)
+    if quiet > 0.01 {
+        let last: f32 = -99.0
+        let year_y = a.cam.y - 14.0
+        let clear = a.year_clearance()
+        for m in 0..a.years.len() {
+            if year_y < clear { break }
+            let y = a.years[m]
+            let origin = a.cam.x + y.col * s
+            let x = origin.max(r.x + 24.0)
+            if origin < r.x - 40.0 || x < last + 44.0 || x > r.x + r.w - 50.0 { continue }
+            let _ = a.say("${y.year}", x, year_y, 14.0, 600.0, a.palette.ink, quiet, 0.0)
+            last = x
+        }
+        let ends: f32 = -99.0
+        let foot = a.cam.y + a.rows.to_f32() * s
+        for q in a.captions {
+            let t = a.lib.sections[q]
+            let c = a.lib.cities[t.city - 1].name.clone()
+            let w = a.measure(c, 13.5, 500.0)
+            let x = a.cam.x + (a.col[t.from + t.n / 2] + 0.5) * s
+            let l = std.f32.clamp(x - w * 0.5, r.x + 20.0, r.x + r.w - 20.0 - w)
+            if l < ends + 14.0 { continue }
+            a.line(x, foot + 5.0, x, foot + 12.0, 0.8, a.palette.accent, quiet, a.palette.accent, quiet)
+            let _ = a.say(c, l, foot + 24.0, 13.5, 500.0, a.palette.ink, quiet * 0.9, 0.0)
+            ends = l + w
+        }
+    }
+    if hot > 0.02 && s < 40.0 && a.lens.x < 0.01 && near != NONE { a.draw_loupe(hot, mut asks) }
+    if near != NONE && hot > 0.05 && a.lens.x < 0.01 {
+        let t = a.lib.sections[a.lib.section_of[near]]
+        let when = date_text(day_of(a.lib.photos[near].t))
+        let what = if t.city > 0 { "${a.lib.cities[t.city - 1].name}   $when" } else { when }
+        a.lcd(what, std.f32.clamp(a.mx, r.x + 150.0, r.x + r.w - 150.0), (if a.my - 206.0 > r.y { a.my - 184.0 } else { a.my + 186.0 }), hot)
+    }
+}
+
+/// A magnifying glass over the strip: the photos under the pointer, big enough to recognise.
+fn App.draw_loupe(mut a: App, hot: f32, mut asks: u64) needs { Native } {
+    let s = a.cam.s
+    let m = (62.0 / s).max(1.0)
+    let e = 158.0 * (0.55 + 0.45 * hot)
+    let x = a.mx
+    let y = a.my
+    a.put(Inst { x: x - e - 4.0, y: y - e + 8.0, w: e * 2.0 + 8.0, h: e * 2.0 + 6.0, r: 0.16, g: 0.10, b: 0.45, a: 0.20 * hot, radius: e, kind: 1 })
+    a.put(Inst { x: x - e, y: y - e, w: e * 2.0, h: e * 2.0, r: 0.93, g: 0.945, b: 1.0, a: hot, radius: e, kind: 1 })
+    Native.loupe(x, y, e)
+    let g = s * m
+    let from = a.list.len()
+    let c0 = (x - a.cam.x) / s - e / g - 1.5
+    let c1 = (x - a.cam.x) / s + e / g + 1.0
+    for i in a.lower_col(c0)..a.lib.photos.len() {
+        if a.col[i] > c1 { break }
+        if a.lib.mark[i] == 3 { continue }
+        let cx = x + (a.cam.x + (a.col[i] + 0.5) * s - x) * m
+        let cy = y + (a.cam.y + (a.row[i] + 0.5) * s - y) * m
+        if (cy - y).abs() > e + g { continue }
+        let on = i == a.hover
+        let w = g * (if on { 0.98 } else { 0.90 })
+        a.tile(i, Rect { x: cx - w * 0.5, y: cy - w * 0.5, w, h: w }, 1.0, 0.0, hot, mut asks)
+    }
+    for k in from..a.list.len() { let t = a.list[k]; if t.kind == 0 { t.kind = 1 << 8 } else { t.kind |= 1 << 23 }; a.list[k] = t }
+    a.put(Inst { x: x - e, y: y - e, w: e * 2.0, h: e * 2.0, r: 0.24, g: 0.17, b: 0.70, a: 0.42 * hot, radius: e, fx: 26.0, kind: 1 | 8 << 8 })
+    a.put(Inst { x: x - e - 1.0, y: y - e - 1.0, w: e * 2.0 + 2.0, h: e * 2.0 + 2.0, a: hot, radius: e + 1.0, mix: 3.0, kind: 1 | 4 << 8 })
+    a.put(Inst { x: x - e * 0.62, y: y - e * 0.93, w: e * 1.24, h: e * 0.30, a: 0.20 * hot, radius: e * 0.15, kind: 1 })
+}
+
+fn App.lcd(mut a: App, s: str, cx: f32, cy: f32, alpha: f32) needs { Native } {
+    if alpha < 0.005 { return }
+    let w = a.measure(s, 14.5, 600.0) + 28.0
+    a.put(Inst { x: cx - w * 0.5 - 2.0, y: cy - 12.0, w: w + 4.0, h: 33.0, r: 0.16, g: 0.10, b: 0.45, a: 0.18 * alpha, radius: 13.0, kind: 1 })
+    a.put(Inst { x: cx - w * 0.5, y: cy - 16.0, w, h: 32.0, r: a.palette.sky.r, g: a.palette.sky.g, b: a.palette.sky.b, a: 0.96 * alpha, radius: 10.0, mix: 1.2, kind: 1 | 2 << 8 })
+    let _ = a.say(s, cx, cy, 14.5, 600.0, a.palette.ink, alpha, 0.5)
+}
+
+// ---------- the gallery
+
+fn App.draw_gallery(mut a: App, mut asks: u64) needs { Native } {
+    let out = a.out.x
+    if out <= 0.001 && a.out.to == 0.0 { return }
+    let r = a.win()
+    let closing = a.out.to == 0.0
+    let see = ((r.h / a.cell).ceil() + 1.0).to_u64() * a.per
+    let first = std.f32.clamp(((a.scroll - 96.0) / a.cell).floor(), 0.0, 100000.0).to_u64() * a.per
+    let pdim = 1.0 - 0.49 * std.f32.clamp(a.lens.x, 0.0, 1.0) * (if a.photo != NONE { 1.0 } else { 0.0 })
+    let globe = a.mode == .Globe || (a.board.enabled && a.board.home)
+    // Earth has no strip coordinates. Fade in place instead of converging on phantom columns.
+    if globe { pdim *= ease(out); if pdim < 0.005 { return } }
+    let s = a.cam.s
+    let top = NONE
+    let ghost = !globe && out < 0.5 && a.mode == .Strip && !(a.dense && a.intro >= 1.0 && s <= 20.0)
+    let begin = if ghost { 0 } else { first }
+    for k in begin..a.shown.len() {
+        if !ghost && k >= first + see + a.per { break }
+        let i = a.shown[k]
+        let home = Rect { x: a.cam.x + a.col[i] * s, y: a.cam.y + a.row[i] * s, w: s * 0.9, h: s * 0.9 }
+        if k < first || k >= first + see + a.per {
+            if ghost { a.tile(i, home, 0.0, 0.0, 1.0 - soft(out * 2.0), mut asks) }
+            continue
+        }
+        if a.photo == i && a.lens.x > 0.02 { continue }
+        let late = (k - first).to_f32() / (see + a.per).to_f32()
+        let p = if closing { soft(out * 1.35 - 0.35 * (1.0 - late)) } else { soft((out - late * 0.42) / 0.58) }
+        let to = a.gallery_rect(k)
+        let q = if globe { to } else { blend(home, to, p) }
+        let arc = if globe { 0.0 } else { (p * std.f32.PI).sin() }
+        q.y -= arc * (26.0 + 60.0 * rnd(i.to_f32() * 0.73))
+        q.x += arc * 40.0 * (rnd(i.to_f32() * 1.31) - 0.5)
+        if q.y > r.y + r.h + 40.0 || q.y + q.h < r.y - 40.0 { continue }
+        let hot = p > 0.99 && a.hover == i
+        if hot { top = k; continue }
+        let edge = std.f32.clamp((q.y + q.h * 0.5 - r.y - 52.0) / 44.0, 0.0, 1.0)
+        a.tile(i, q, ease((q.w - 9.0) / 14.0) * (if p > 0.2 { 1.0 } else { p * 5.0 }), arc * 0.9, pdim * (0.12 + 0.88 * edge), mut asks)
+    }
+    if top != NONE {
+        let q = a.gallery_rect(top)
+        let g = 0.045 * a.hot.x * a.cell
+        a.tile(a.shown[top], Rect { x: q.x - g, y: q.y - g - 2.0, w: q.w + g * 2.0, h: q.h + g * 2.0 }, 1.0, a.hot.x * 0.8, pdim, mut asks)
+    }
+    let t = soft((out - 0.12) / 0.6) * pdim * (1.0 - ease(a.lens.x))
+    if t < 0.005 { return }
+    a.put(Inst { x: r.x, y: r.y, w: r.w, h: 86.0, u0: a.palette.sky.r, v0: a.palette.sky.g, u1: a.palette.sky.b, v1: 0.0, r: a.palette.sky.r, g: a.palette.sky.g, b: a.palette.sky.b, a: 0.96 * t, kind: 1 | 1 << 8 })
+    let w = a.say(a.title, r.x + 32.0 - (1.0 - t) * 36.0, r.y + 36.0, 32.0, 600.0, a.palette.ink, t, 0.0)
+    let _ = a.say(a.note, r.x + 32.0 - (1.0 - t) * 64.0, r.y + 66.0, 14.5, 500.0, a.palette.ink, t * 0.75, 0.0)
+    if a.lens.x < 0.3 { let _ = a.gel("Back", r.x + r.w - 58.0, r.y + 40.0, 22, a.palette.sky, t) }
+}
+
+// ---------- one photo
+
+fn App.draw_photo(mut a: App, i: u64, place: u32, box: Rect, fade: f32, zoom: f32, px: f32, py: f32, p: f32, alpha: f32) {
+    let c = a.lib.tint[i]
+    a.put(Inst { x: box.x, y: box.y, w: box.w, h: box.h, u0: a.tilt_x * p, v0: a.tilt_y * p, u1: zoom, v1: px, r: c.r, g: c.g, b: c.b, a: alpha, radius: 3.0 + 7.0 * p, mix: fade, fx: py, kind: 6 | place << 8 })
+}
+
+fn App.draw_viewer(mut a: App, mut asks: u64) needs { Native } {
+    if a.photo == NONE { return }
+    let r = a.win()
+    let p = a.lens.x
+    let q = std.f32.clamp(p, 0.0, 1.0)
+    let to = a.framed(a.photo)
+    let s = a.slide.x
+    if a.other != NONE {
+        let o = a.framed(a.other)
+        let last = Rect { x: o.x + a.slide_dir * (s - 1.0) * r.w, y: o.y, w: o.w, h: o.h }
+        if a.other_pixels { a.draw_photo(a.other, a.other_place, last, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0) }
+        else { a.tile(a.other, last, 1.0, 1.0, 1.0, mut asks) }
+    }
+    let box = blend(a.from, to, p)
+    box.x += a.slide_dir * s * r.w
+    let z = a.zoom.x.max(1.0)
+    let grown = Rect { x: box.x, y: box.y, w: box.w, h: box.h }
+    if z > 1.0 {
+        let gw = (box.w * z).min(r.w - 24.0).max(box.w)
+        let gh = (box.h * z).min(r.h - 24.0).max(box.h)
+        grown = Rect { x: r.cx() - gw * 0.5, y: box.cy() - gh * 0.5 + (r.cy() - box.cy()) * ((gh - box.h) / (r.h - box.h).max(1.0)), w: gw, h: gh }
+    }
+    if a.fade < 1.0 { a.tile(a.photo, box, 1.0, 1.2, 1.0, mut asks) }
+    let zx = z * box.w / grown.w
+    a.draw_photo(a.photo, a.place, grown, a.fade, zx, a.pan_x.x, a.pan_y.x, q, if a.has_pixels { a.fade.max(0.02) } else { 0.0 })
+    let t = soft((q - 0.55) / 0.45) * (1.0 - std.f32.clamp((z - 1.0) * 3.0, 0.0, 1.0))
+    let c = a.lib.city[a.photo]
+    let when = date_text(day_of(a.lib.photos[a.photo].t))
+    let what = if c > 0 { "$when   ${a.lib.cities[c - 1].name}" } else { when }
+    a.lcd(what, r.cx(), r.y + 23.0 - (1.0 - t) * 12.0, t)
+    if a.lib.photos[a.photo].flags & IS_VIDEO != 0 && a.lens.to == 1.0 && !a.autoplay && !a.scanning {
+        if a.movie > 0 { Native.movie_rect(box.x, box.y, box.w, box.h) }
+        if a.movie == 0 { a.gel("Play  ${duration_text(a.lib.photos[a.photo].pad)}", r.cx(), r.cy(), 90, a.palette.sky, t) }
+        else { a.gel(if a.movie == 1 { "Cancel loading" } else { "Stop" }, r.x + r.w - 150.0, r.y + 31.0, 90, a.palette.sky, 1.0) }
+    }
+    let g = Rect { x: r.x + r.w - 56.0, y: r.y + 16.0, w: 40.0, h: 40.0 }
+    if a.board.enabled { let _ = a.gel("Close", g.cx()-18.0, g.cy(), 21, a.palette.sky, t) }
+    else { a.gem_button(g, 2, 21, 0.0, soft((q - 0.4) / 0.6), 3) }
+}
+
+/// A continuous filmstrip, also reachable over the gallery and the open photo.
+fn App.draw_rail(mut a: App, mut asks: u64) needs { Native } {
+    let alpha = soft((a.out.x.max(a.lens.x) - 0.48) * 2.0) * (1.0 - ease((a.zoom.x - 1.0) * 4.0))
+    if alpha < 0.01 || a.mode == .Clean { return }
+    let r = a.win()
+    let total = a.lib.timeline.len()
+    if total == 0 { return }
+    let capacity = ((r.w - 72.0) / 52.0).floor().to_u64()
+    let count = if total <= capacity { total } else { capacity - (capacity + 1) % 2 }
+    let center = a.lib.rank_of[a.rail_center()]
+    let first = (center + total - count / 2) % total
+    let w = count.to_f32() * 52.0 + 16.0
+    let band = Rect { x: r.cx() - w * 0.5, y: r.y + r.h - 72.0 + 18.0 * (1.0 - alpha), w, h: 62.0 }
+    let c = a.palette.sky
+    a.put(Inst { x: band.x, y: band.y, w, h: band.h, r: c.r, g: c.g, b: c.b, a: 0.96 * alpha, radius: 17.0, mix: 1.2, kind: 1 })
+    a.hits.push(Hit { r: band, id: 65 })
+    for j in 0..count {
+        let i = a.lib.timeline[(first + j) % total]
+        let x = band.x + 34.0 + j.to_f32() * 52.0
+        let zone = Rect { x: x - 26.0, y: band.y, w: 52.0, h: band.h }
+        let hot = zone.has(a.mx, a.my)
+        let current = i == a.photo
+        let size: f32 = if hot { 50.0 } else if current { 46.0 } else { 43.0 }
+        let y = band.cy() - (if hot { 5.0 } else { 0.0 })
+        if current {
+            let ink = a.palette.accent
+            a.put(Inst { x: x - 25.5, y: y - 25.5, w: 51.0, h: 51.0, r: ink.r, g: ink.g, b: ink.b, radius: 6.0, a: alpha, kind: 1 })
+        }
+        let dim: f32 = if !hot && a.sel.active && a.out.to == 1.0 && a.lit[i] == 0 { 0.63 } else { 1.0 }
+        a.tile(i, Rect { x: x - size * 0.5, y: y - size * 0.5, w: size, h: size }, 1.0, if hot { 0.55 } else { 0.0 }, alpha * dim, mut asks)
+        a.hits.push(Hit { r: zone, id: 100000 + i.to_u32() })
+    }
+}
+
+/// A lit glass button. `icon`: 0 strip, 1 globe, 2 sparkle, 3 cross, 4 heart.
+fn App.gem_button(mut a: App, r: Rect, art: u64, id: u32, on: f32, alpha: f32, icon: u64) {
+    if alpha < 0.01 { return }
+    let hot = r.has(a.mx, a.my)
+    let down: f32 = if hot && a.down && a.grab == id { 1.0 } else { 0.0 }
+    let k = 1.0 - 0.07 * down
+    let q = Rect { x: r.cx() - r.w * 0.5 * k, y: r.cy() - r.h * 0.5 * k + down, w: r.w * k, h: r.h * k }
+    if on > 0.01 { a.glow(r.cx(), r.cy(), r.w * 0.86, if art == 0 { Rgb { r: 0.30, g: 0.65, b: 1.0 } } else if art == 1 { a.palette.accent } else { a.palette.hot }, 0.55 * on * alpha, 1.6) }
+    a.part(q, art.to_f32() * 240.0, 0.0, 240.0, 0.16 + 0.26 * on + (if hot { 0.10 } else { 0.0 }), alpha, 1.0)
+    let x = q.cx()
+    let y = q.cy()
+    let u = q.w / 54.0
+    let w = 1.15 * u
+    let c = WHITE
+    match icon {
+        0 => { for j in 0..3u64 { let o = (j.to_f32() - 1.0) * 6.6 * u; a.line(x + o, y - 5.5 * u, x + o, y + 5.5 * u, 2.1 * u, c, alpha, c, alpha) } }
+        1 => {
+            a.put(Inst { x: x - 9.0 * u, y: y - 9.0 * u, w: 18.0 * u, h: 18.0 * u, a: alpha, radius: 9.0 * u, mix: 2.0 * u, kind: 1 | 4 << 8 })
+            a.put(Inst { x: x - 4.2 * u, y: y - 9.0 * u, w: 8.4 * u, h: 18.0 * u, a: alpha, radius: 4.2 * u, mix: 1.7 * u, kind: 1 | 4 << 8 })
+            a.line(x - 8.0 * u, y, x + 8.0 * u, y, 0.9 * u, c, alpha, c, alpha)
+        }
+        2 => { for j in 0..4u64 { let t = j.to_f32() * 0.7854; let l = if j % 2 == 0 { 9.0 * u } else { 4.2 * u }; a.line(x, y, x + t.cos() * l, y + t.sin() * l, 1.7 * u, c, alpha, c, alpha * 0.2); a.line(x, y, x - t.cos() * l, y - t.sin() * l, 1.7 * u, c, alpha, c, alpha * 0.2) } }
+        3 => { a.line(x - 5.6 * u, y - 5.6 * u, x + 5.6 * u, y + 5.6 * u, w, c, alpha, c, alpha); a.line(x + 5.6 * u, y - 5.6 * u, x - 5.6 * u, y + 5.6 * u, w, c, alpha, c, alpha) }
+        _ => { a.line(x - 7.0 * u, y + 0.5 * u, x - 1.8 * u, y + 5.6 * u, w, c, alpha, c, alpha); a.line(x - 1.8 * u, y + 5.6 * u, x + 7.4 * u, y - 5.0 * u, w, c, alpha, c, alpha) }
+    }
+    if alpha > 0.5 { a.hits.push(Hit { r, id }) }
+}
+
+// ---------- globe
+
+pub fn App.ball(a: App) -> (f32, f32, f32) { let r = a.win(); (r.cx(), r.cy() + 6.0, r.w.min(r.h) * 0.40 * a.earth_scale * (0.7 + 0.3 * a.rise.x)) }
+
+pub fn App.on_ball(a: App, lat: f32, lon: f32, up: f32) -> (f32, f32, f32) {
+    let b = a.ball()
+    let la = lat * 0.0174533
+    let l = lon * 0.0174533 - a.spin
+    let x = la.cos() * l.sin()
+    let y = la.sin()
+    let z = la.cos() * l.cos()
+    let ny = y * a.lean.cos() - z * a.lean.sin()
+    let nz = y * a.lean.sin() + z * a.lean.cos()
+    (b.0 + x * b.2 * up, b.1 - ny * b.2 * up, nz)
+}
+
+// Connect consecutive photographed places. Interpolate on a sphere to cross the date line correctly.
+fn App.routes(mut a: App, dim: f32) {
+    let b = a.ball()
+    let c = a.palette.accent
+    let last: u64 = 0
+    let count: u64 = 0
+    let k = a.lib.sections.len()
+    while k > 0 && count < 16 {
+        k -= 1
+        let city = a.lib.sections[k].city
+        if city == 0 || city == last { continue }
+        let prev = last
+        last = city
+        if prev == 0 { continue }
+        let u = a.on_ball(a.lib.cities[city - 1].lat, a.lib.cities[city - 1].lon, 1.0)
+        let v = a.on_ball(a.lib.cities[prev - 1].lat, a.lib.cities[prev - 1].lon, 1.0)
+        if u.2 < 0.0 && v.2 < 0.0 { continue }
+        let dx = (v.0 - u.0) / b.2
+        let dy = (v.1 - u.1) / b.2
+        let dz = v.2 - u.2
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt()
+        if dist < 0.1 || dist > 1.98 { continue }
+        count += 1
+        let x = u.0
+        let y = u.1
+        let z = u.2
+        for j in 1..33u64 {
+            let t = j.to_f32() / 32.0
+            let s = (1.0 + t * (1.0 - t) * 0.54 * dist) / (1.0 - dist * dist * t * (1.0 - t)).max(0.001).sqrt()
+            let nx = b.0 + (u.0 - b.0 + t * (v.0 - u.0)) * s
+            let ny = b.1 + (u.1 - b.1 + t * (v.1 - u.1)) * s
+            let nz = u.2 + t * dz
+            if nz > 0.0 && z > 0.0 {
+                a.line(x, y, nx, ny, 0.85, Rgb { r: 0.47, g: 0.92, b: 1.0 }, 0.78 * dim, WHITE, 0.55 * dim)
+            }
+            x = nx
+            y = ny
+            z = nz
+        }
+    }
+}
+
+fn App.draw_globe(mut a: App, mut asks: u64) needs { Native } {
+    let b = a.ball()
+    let r = a.win()
+    let k = std.f32.clamp(a.rise.x, 0.0, 1.0)
+    let e = b.2 * 1.18
+    let dim = 1.0 - ease(a.out.x)
+    if dim < 0.001 { return }
+    let ink = a.palette.water
+    a.put(Inst { x: r.x, y: r.y, w: r.w, h: r.h, r: ink.r, g: ink.g, b: ink.b, a: dim, kind: 9 })
+    a.put(Inst { x: b.0 - e, y: b.1 - e, w: e * 2.0, h: e * 2.0, u0: a.spin, v0: a.lean, a: k * dim, kind: 5 | 2 << 8 })
+    let wide = ease((1.7 - a.earth_scale) / 0.55)
+    if wide > 0.001 { a.routes(dim * k * wide) }
+    let left: u64 = 0
+    let right: u64 = 0
+    let cap: u64 = if r.h > 536.0 { 4 } else { 3 }
+    let cyan = Rgb { r: 0.32, g: 0.88, b: 1.0 }
+    let labels: Vec<Rect> = []
+    let places = a.lib.places.len()
+    for j in 0..places {
+        let p = a.lib.places[j]
+        let foot = a.on_ball(p.lat, p.lon, 1.0)
+        if foot.2 < 0.02 || !r.has(foot.0, foot.1) { continue }
+        let id = 1000 + j.to_u32()
+        let leg = Rect { x: foot.0 - 7.0, y: foot.1 - 7.0, w: 14.0, h: 14.0 }
+        let grow = soft(k * 1.5 - 0.25) * dim * std.f32.clamp(foot.2 * 8.0, 0.0, 1.0)
+        let side = foot.0 >= b.0
+        let ordinal = if side { right } else { left }
+        let hot = leg.has(a.mx, a.my)
+        let covered = false
+        for q in labels { if q.has(foot.0, foot.1) { covered = true; break } }
+        if covered { continue }
+        if j < 1000 && dim > 0.5 { a.hits.push(Hit { r: leg, id }) }
+        a.glow(foot.0, foot.1, if hot { 21.0 } else { 12.0 }, cyan, grow * 0.92, 1.6)
+        a.put(Inst { x: foot.0 - 2.5, y: foot.1 - 2.5, w: 5.0, h: 5.0, a: grow, radius: 2.5, kind: 1 })
+        if wide < 1.0 && j < 1000 && (hot || labels.len() < 16) {
+            let name = a.lib.cities[p.city].name.clone()
+            let text = "$name   ${p.n}"
+            let width = a.measure(text, 13.0, 600.0) + 49.0
+            let x = std.f32.clamp(foot.0 - width * 0.5, r.x + 10.0, r.x + r.w - width - 10.0)
+            let y = if foot.1 < r.y + 62.0 { foot.1 + 12.0 } else { foot.1 - 48.0 }
+            let pill = Rect { x, y, w: width, h: 36.0 }
+            let free = true
+            for q in labels {
+                if (q.cy() - pill.cy()).abs() < 42.0 && (q.cx() - pill.cx()).abs() < (q.w + width) * 0.5 + 8.0 { free = false; break }
+            }
+            if free {
+                labels.push(pill)
+                let opacity = grow * (1.0 - wide)
+                a.put(Inst { x, y, w: width, h: 36.0, r: 0.035, g: 0.065, b: 0.19, a: opacity * 0.91, radius: 12.0, mix: if hot || pill.has(a.mx,a.my) { 1.6 } else { 0.65 }, kind: 1 })
+                a.tile(p.cover, Rect { x: x + 4.0, y: y + 4.0, w: 28.0, h: 28.0 }, 1.0, 0.0, opacity, mut asks)
+                let _ = a.say(text, x + 38.0, y + 18.0, 13.0, 600.0, WHITE, opacity, 0.0)
+                if opacity > 0.5 { a.hits.push(Hit { r: pill, id }) }
+            }
+        }
+        if ordinal >= cap || j >= 1000 || grow * wide < 0.015 { continue }
+        grow *= wide
+        if side { right += 1 } else { left += 1 }
+        let y = r.cy() + (if ordinal == 0 { -0.14 } else if ordinal == 1 { 0.14 } else if ordinal == 2 { -0.35 } else { 0.35 }) * r.h
+        let width = ((r.w - b.2 * 2.0) * 0.5 - 48.0).min(198.0).max(145.0)
+        let x = if side { r.x + r.w - width - 26.0 } else { r.x + 26.0 }
+        let slot = Rect { x, y: y - 34.0, w: width, h: 68.0 }
+        let lit = hot || slot.has(a.mx, a.my)
+        let edge = if side { x } else { x + width }
+        a.line(foot.0, foot.1, edge, y, if lit { 1.1 } else { 0.65 }, cyan, 0.28 * grow, WHITE, (if lit { 1.0 } else { 0.52 }) * grow)
+        a.put(Inst { x, y: y - 34.0, w: width, h: 68.0, u0: 0.035, v0: 0.063, u1: 0.163, v1: 0.92 * grow, r: 0.20, g: 0.27, b: 0.43, a: grow, radius: 15.0, mix: if lit { 2.0 } else { 0.75 }, kind: 1 | 1 << 8 })
+        a.tile(p.cover, Rect { x: x + 7.0, y: y - 27.0, w: 54.0, h: 54.0 }, 1.0, if lit { 0.45 } else { 0.0 }, grow, mut asks)
+        let name = a.lib.cities[p.city].name.clone()
+        let size = (15.0 * (width - 82.0) / a.measure(name, 15.0, 600.0).max(1.0)).min(15.0)
+        let _ = a.say(name, x + 72.0, y - 9.5, size, 600.0, WHITE, grow, 0.0)
+        let _ = a.say("${p.n} ${if p.n == 1 { "item" } else { "items" }}", x + 72.0, y + 11.0, 12.5, 500.0, cyan, grow, 0.0)
+        if dim * wide > 0.5 { a.hits.push(Hit { r: slot, id }) }
+    }
+}
+
+// ---------- clean up
+
+fn App.draw_clean(mut a: App, mut asks: u64) needs { Native } {
+    let r = a.win()
+    let gone = a.tossed()
+    if a.pick == NONE {
+        let y = r.cy() - 30.0
+        a.glow(r.cx(), y, 150.0, a.palette.accent, 0.35, 1.8)
+        a.part(Rect { x: r.cx() - 62.0, y: y - 62.0, w: 124.0, h: 124.0 }, 0.0, 245.0, 130.0, 0.0, 1.0, 1.0)
+        let _ = a.say(if gone > 0 { "Ready when you are" } else { "All clean" }, r.cx(), y + 104.0, 26.0, 600.0, a.palette.ink, 1.0, 0.5)
+    } else {
+        let s = a.lib.stacks[a.stack]
+        if a.staged != a.pick { a.staged = a.pick; a.staged_ok = if a.scanning { Native.quick(a.pick.to_u32(), 3) > 0 } else { Native.big(a.pick.to_u32(), 3) > 0 } }
+        let g = a.stage()
+        for j in 0..2u64 { let o = 12.0 - 6.0 * j.to_f32(); a.put(Inst { x: g.x + o, y: g.y - o, w: g.w - o * 2.0, h: g.h, r: 0.80, g: 0.83, b: 1.0, a: 0.7, radius: 10.0, mix: 1.2, kind: 1 | 2 << 8 }) }
+        if !a.staged_ok { a.tile(a.pick, g, 1.0, 0.6, 1.0, mut asks) }
+        if a.staged_ok { a.draw_photo(a.pick, 3, g, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0) }
+        if a.pick == a.suggested {
+            let why = match a.reason {
+                1 => "Facing camera"
+                2 => "Eyes open"
+                3 => "Sharper"
+                4 => "Expression"
+                5 => "More faces"
+                6 => "Lighting"
+                7 => "Composition"
+                8 => "Eye contact"
+                10 => "Last shot"
+                _ => "Close call"
+            }
+            a.lcd(if a.reason == 10 { "Last shot" } else { "Pick  /  $why" }, r.cx(), r.y + 29.0, 1.0)
+        } else if a.suggested == NONE && !a.manual {
+            a.lcd(if a.reason == 9 { "Choose a shot" } else { "Comparing shots" }, r.cx(), r.y + 29.0, 1.0)
+        }
+        a.gem_button(Rect { x: r.x + 62.0, y: r.cy() - 60.0, w: 84.0, h: 84.0 }, 3, 13, 0.4, 1.0, 4)
+        a.gem_button(Rect { x: r.x + r.w - 146.0, y: r.cy() - 60.0, w: 84.0, h: 84.0 }, 4, 14, 0.4, 1.0, 3)
+        let _ = a.say("Keep  K", r.x + 104.0, r.cy() + 42.0, 13.5, 600.0, a.palette.ink, 0.8, 0.5)
+        let _ = a.say("Toss  X", r.x + r.w - 104.0, r.cy() + 42.0, 13.5, 600.0, a.palette.ink, 0.8, 0.5)
+        let n = if s.n < 12 { s.n } else { 12 }
+        let start = if a.pick - s.from > n / 2 { let k = a.pick - s.from - n / 2; if k > s.n - n { s.n - n } else { k } } else { 0 }
+        let c = 66.0
+        let x0 = r.cx() - n.to_f32() * c * 0.5
+        for j in 0..n {
+            let i = s.from + start + j
+            let m = a.lib.mark[i]
+            if m == 3 { continue }
+            let on = i == a.pick
+            let q = Rect { x: x0 + j.to_f32() * c + 4.0, y: r.y + r.h - 126.0 - (if on { 6.0 } else { 0.0 }), w: 58.0, h: 58.0 }
+            a.tile(i, q, 1.0, if on { 0.7 } else { 0.0 }, if m == 2 { 0.30 } else { 1.0 }, mut asks)
+            if a.suggested == i { a.put(Inst { x: q.cx() - 12.0, y: q.y - 8.0, w: 24.0, h: 3.0, r: a.palette.accent.r, g: a.palette.accent.g, b: a.palette.accent.b, radius: 1.5, kind: 1 }) }
+            if m != 0 { a.put(Inst { x: q.x + 8.0, y: q.y + 62.0, w: 42.0, h: 3.0, r: if m == 2 { 1.0 } else { 0.0 }, g: if m == 2 { 0.16 } else { 0.78 }, b: if m == 2 { 0.36 } else { 0.55 }, radius: 1.5, kind: 1 }) }
+            if on { a.put(Inst { x: q.x - 2.0, y: q.y - 2.0, w: 62.0, h: 62.0, r: a.palette.accent.r, g: a.palette.accent.g, b: a.palette.accent.b, radius: 7.0, mix: 2.0, kind: 1 | 4 << 8 }) }
+            if m == 0 { a.hits.push(Hit { r: q, id: 2000 + (start + j).to_u32() }) }
+        }
+        if a.manual || a.suggested != NONE {
+            let _ = a.gel("Keep this + favorites, toss others", r.cx(), r.y + r.h - 30.0, 15, a.palette.sky, 1.0)
+        }
+        let _ = a.say("${a.stack + 1} of ${a.lib.stacks.len()}", r.x + 30.0, r.y + 32.0, 15.0, 600.0, a.palette.ink, 0.8, 0.0)
+    }
+    if gone > 0 { let _ = a.gel("Delete $gone", r.x + r.w - 78.0, r.y + 34.0, 20, a.palette.hot, 1.0) }
+    for f in a.flights {
+        if f.t < 0.0 { continue }
+        let t = ease(f.t)
+        let x = r.cx() + (if f.toss { 170.0 } else { -170.0 })
+        let q = blend(f.from, Rect { x: x - 9.0, y: r.y + r.h + 4.0, w: 18.0, h: 18.0 }, t)
+        q.y -= (t * std.f32.PI).sin() * 80.0
+        a.tile(f.i, q, 1.0, 1.0 - t, 1.0 - t * 0.4, mut asks)
+    }
+}
+
+// ---------- the device
+
+/// Stretches only the plain middle of the art, so corners and openings keep their shape.
+fn App.draw_shell(mut a: App) {
+    let sx: [f32; 4] = [0.0, 132.0, 1148.0, 1280.0]
+    let sy: [f32; 4] = [0.0, 128.0, 688.0, 860.0]
+    let dx: [f32; 4] = [0.0, 132.0, a.w - 132.0, a.w]
+    let dy: [f32; 4] = [0.0, 128.0, a.h - 172.0, a.h]
+    for j in 0..3u64 {
+        for i in 0..3u64 {
+            if j != 1 {
+                sx[1] = 420.0; sx[2] = 900.0; dx[1] = 420.0; dx[2] = a.w - 380.0
+            } else {
+                sx[1] = 132.0; sx[2] = 1148.0; dx[1] = 132.0; dx[2] = a.w - 132.0
+            }
+            if i == 1 && j == 1 { continue }
+            a.put(Inst { x: dx[i], y: dy[j], w: dx[i + 1] - dx[i], h: dy[j + 1] - dy[j], u0: sx[i] / 1280.0, v0: sy[j] / 860.0, u1: sx[i + 1] / 1280.0, v1: sy[j + 1] / 860.0, kind: 2 })
+        }
+    }
+}
+
+fn App.draw_deck(mut a: App) needs { Native } {
+    // window beads
+    let over = Rect { x: 30.0, y: 30.0, w: 76.0, h: 32.0 }.has(a.mx, a.my)
+    for i in 0..3u64 {
+        let g = a.gem(i)
+        a.part(g, 0.0, 245.0, 130.0, if g.has(a.mx, a.my) { 0.25 } else { 0.0 }, 1.0, 1.0)
+        let c = if i == 0 { a.palette.hot } else if i == 1 { a.palette.accent } else { Rgb { r: 0.10, g: 0.62, b: 1.0 } }
+        a.put(Inst { x: g.x, y: g.y, w: g.w, h: g.h, r: c.r, g: c.g, b: c.b, a: if over { 0.62 } else { 0.30 }, radius: 8.0, kind: 1 })
+        a.hits.push(Hit { r: g, id: 50 + i.to_u32() })
+    }
+    // search
+    let s = a.slot()
+    s.w -= 132.0
+    let names: [str; 5] = ["Ice", "Black Chrome", "Hologram", "Cobalt", "Ruby"]
+    for j in 0..5u64 {
+        let x = s.x + s.w + 14.0 + j.to_f32() * 24.0
+        let y = s.cy()
+        let rect = Rect { x: x - 12.0, y: y - 15.0, w: 24.0, h: 30.0 }
+        let on = j.to_u32() == a.finish
+        let hot = rect.has(a.mx, a.my)
+        let d: f32 = if hot { 10.0 } else { 8.0 }
+        if on { a.put(Inst { x: x - 11.0, y: y - 11.0, w: 22.0, h: 22.0, r: a.palette.ink.r, g: a.palette.ink.g, b: a.palette.ink.b, radius: 11.0, mix: 1.5, kind: 1 | 4 << 8 }) }
+        a.put(Inst { x: x - d, y: y - d, w: d * 2.0, h: d * 2.0, kind: 8 | j.to_u32() << 8 })
+        if hot { a.lcd(names[j], x.min(a.w - 111.0), 100.0, 1.0) }
+        a.hits.push(Hit { r: rect, id: 70 + j.to_u32() })
+    }
+    a.search_bar(s)
+    if a.state == 2 && !a.sel.active && a.sel.op == 0 && a.out.to == 0.0 && a.photo == NONE {
+        a.segment(Rect { x: 181.0, y: 31.0, w: 70.0, h: 30.0 }, "Magnet", 101, false, false)
+    }
+    // buttons
+    let kinds: [Mode; 3] = [.Strip, .Globe, .Clean]
+    for i in 0..3u64 { a.gem_button(a.button(i), i, 10 + i.to_u32(), if a.mode == kinds[i] { 1.0 } else { 0.0 }, 1.0, i) }
+    // tank
+    let t = a.tank()
+    let top = t.h * 0.26
+    for i in 0..95u64 {
+        let x0 = t.x + 2.0 + (t.w - 4.0) * i.to_f32() / 95.0
+        let x1 = t.x + 2.0 + (t.w - 4.0) * (i + 1).to_f32() / 95.0
+        let mid = (x0 + x1) * 0.5 - t.x
+        let half = t.h * 0.5
+        let e = if mid < half { half - mid } else if mid > t.w - half { mid - t.w + half } else { 0.0 }
+        let c = (half * half - e * e).max(0.0).sqrt()
+        let y0 = (t.y + top + (a.wave[i] + a.wave[i + 1]) * 0.5).max(t.y + half - c + 2.0)
+        let y1 = t.y + half + c - 2.0
+        if y1 <= y0 { continue }
+        a.put(Inst { x: x0, y: y0, w: x1 - x0 + 0.6, h: y1 - y0, u0: a.palette.water.r, v0: a.palette.water.g, u1: a.palette.water.b, v1: 0.92, r: a.palette.accent.r, g: a.palette.accent.g, b: a.palette.accent.b, a: 0.72, kind: 1 | 1 << 8 })
+        let l = t.y + top + a.wave[i]
+        let m = t.y + top + a.wave[i + 1]
+        if l > t.y + half - c && m > t.y + half - c { a.line(x0, l, x1, m, 0.9, WHITE, 0.95, WHITE, 0.95) }
+    }
+    for b in a.beads {
+        a.put(Inst { x: t.x + b.x - b.r * 1.1, y: t.y + b.y + b.r * 0.35, w: b.r * 2.2, h: b.r * 0.9, r: 0.14, g: 0.10, b: 0.50, a: 0.22, radius: b.r * 0.45, kind: 1 })
+        a.part(Rect { x: t.x + b.x - b.r, y: t.y + b.y - b.r, w: b.r * 2.0, h: b.r * 2.0 }, 0.0, 245.0, 130.0, 0.0, 1.0, 1.0)
+    }
+    a.put(Inst { x: t.x + 22.0, y: t.y + 5.0, w: t.w - 44.0, h: 8.0, a: 0.42, radius: 4.0, kind: 1 })
+    // dial
+    let d = a.dial_at()
+    let turn = a.angle / 0.1745329
+    let f = std.f32.rem_euclid((turn - turn.floor()) * 6.0, 6.0).floor()
+    a.part(d, f * 200.0, 380.0, 200.0, if d.has(a.mx, a.my) { 0.06 } else { 0.0 }, 1.0, 1.0)
+    let sn = (a.angle - 1.5708).sin()
+    let cs = (a.angle - 1.5708).cos()
+    a.line(d.cx() + cs * 18.0, d.cy() + sn * 18.0, d.cx() + cs * 27.0, d.cy() + sn * 27.0, 1.8, a.palette.accent, 1.0, a.palette.accent, 1.0)
+    a.hits.push(Hit { r: d, id: 3 })
+}
+
+fn App.chips(mut a: App) needs { Native } {
+    if !a.show_suggestions() { return }
+    let words = a.suggestions()
+    let widths: Vec<f32> = []
+    for word in words { widths.push(a.measure(word, 13.5, 600.0)) }
+    let buttons = a.suggestion_buttons(widths)
+    for k in 0..buttons.len() {
+        let r = buttons[k]
+        let hot = r.has(a.mx, a.my)
+        let down = hot && a.down
+        let face = if a.board.enabled { WHITE } else { a.palette.sky }
+        let shadow = a.palette.ink
+        a.put(Inst { x: r.x - 0.5, y: r.y + 0.5, w: r.w + 1.0, h: r.h + 1.5, r: shadow.r, g: shadow.g, b: shadow.b, a: 0.19, radius: 12.5, kind: 1 })
+        let body = r
+        if down { body.y += 1.0 }
+        a.glass(body, 12.0, face, 0.98)
+        if hot {
+            let c = a.palette.accent
+            a.put(Inst { x: body.x, y: body.y, w: body.w, h: body.h, radius: 12.0, mix: 1.25, r: c.r, g: c.g, b: c.b, kind: 1 | 4 << 8 })
+        }
+        let _ = a.say(words[k], body.cx(), body.cy(), 13.5, 600.0, a.palette.ink, 1.0, 0.5)
+        a.hits.push(Hit { r, id: 30 + k.to_u32() })
+    }
+}
+
+// During the opening motion cache labels shared across the five finishes.
+fn App.warm_text(mut a: App) needs { Native } {
+    let i = a.warm
+    a.warm += 1
+    let actions: [str; 10] = ["1 selected","Select all","Favorite","Album","Download","Delete","Remove from album","Unfavorite","Click items or Shift-click a range","2 selected"]
+    if i < 10 { let _ = a.measure(actions[i], 13.5, 600.0) }
+    let buttons: [str; 9] = ["Back","Ice","Black Chrome","Hologram","Cobalt","Ruby","Keep this + favorites, toss others","screenshots","Comparing shots"]
+    if i < 9 { let _ = a.measure(buttons[i], 14.5, 600.0); return }
+    if i == 9 { let _ = a.measure("Keep  K", 13.5, 600.0); let _ = a.measure("Toss  X", 13.5, 600.0); return }
+    if i - 10 >= a.lib.places.len() { a.warm = 64; return }
+    let p = a.lib.places[i - 10]
+    let s = a.lib.cities[p.city].name.clone()
+    let _ = a.measure(s, 15.0, 600.0)
+    let _ = a.measure("$s   ${p.n}", 13.0, 600.0)
+    let _ = a.measure("${p.n} ${if p.n == 1 { "item" } else { "items" }}", 12.5, 500.0)
+    if i < 15 { let _ = a.measure(s, 13.5, 600.0) }
+}
+
+pub fn App.paint(mut a: App) needs { Native } {
+    a.list.clear()
+    a.hits.clear()
+    a.turn += 1
+    if a.state == 2 && a.warm < 64 { a.warm_text() }
+    let r = a.win()
+    if a.board.enabled {
+        let x = if a.mx < 0.0 { 0.54 } else { a.mx/a.w }
+        let y = if a.mx < 0.0 { 0.24 } else { a.my/a.h }
+        a.put(Inst { w: a.w, h: a.h, u0: x, v0: y, kind: 12 })
+    }
+    if !a.board.enabled || !a.board.home || a.mode != .Strip || a.out.to == 1.0 {
+        a.put(Inst { x: r.x - 6.0, y: r.y - 6.0, w: r.w + 12.0, h: r.h + 12.0, u0: a.palette.floor.r, v0: a.palette.floor.g, u1: a.palette.floor.b, v1: 1.0, r: a.palette.sky.r, g: a.palette.sky.g, b: a.palette.sky.b, kind: 1 | 1 << 8 })
+    }
+    let asks: u64 = 16
+    if a.state == 2 && !a.lib.photos.is_empty() {
+        match a.mode {
+            .Strip => {
+                if a.board.enabled && a.board.home { a.draw_board(mut asks) }
+                else { a.draw_strip(mut asks) }
+            }
+            .Globe => a.draw_globe(mut asks)
+            .Clean => a.draw_clean(mut asks)
+        }
+        a.draw_gallery(mut asks)
+        a.draw_viewer(mut asks)
+        a.draw_rail(mut asks)
+        if a.ready < a.making { a.lcd("Getting previews from iCloud  ${a.ready} of ${a.making}", r.cx(), r.y + r.h - 28.0, 1.0) }
+    } else {
+        let y = r.cy() - 20.0
+        a.part(Rect { x: r.cx() - 46.0, y: y - 110.0, w: 92.0, h: 92.0 }, 0.0, 245.0, 130.0, 0.0, 1.0, 1.0)
+        let head = if a.state == 1 { "Connect a library" } else if a.state == 2 { "No photos yet" } else { "Updating your library" }
+        let _ = a.say(head, r.cx(), y + 20.0, 28.0, 600.0, a.palette.ink, 1.0, 0.5)
+        let _ = a.say(if a.state == 1 { "Choose Apple Photos, Google Photos or a folder." } else { "Search and ranking run on this Mac." }, r.cx(), y + 54.0, 15.5, 500.0, a.palette.ink, 0.75, 0.5)
+        if a.state == 1 || a.state == 2 { let _ = a.gel("Choose sources", r.cx(), y + 98.0, 62, a.palette.sky, 1.0) }
+    }
+    if !a.lib_note.is_empty() { let n = a.lib_note.clone(); a.lcd(n, r.cx(), r.y + 30.0, 1.0) }
+    if a.board.enabled { a.draw_magnet_tools(); a.chips(); return }
+    a.put(Inst { x: r.x - 1.0, y: r.y - 1.0, w: r.w + 2.0, h: r.h + 2.0, r: 0.16, g: 0.11, b: 0.48, a: 0.42, radius: 26.0, fx: 13.0, kind: 1 | 8 << 8 })
+    a.draw_shell()
+    a.chips()
+    a.draw_deck()
+    a.draw_tools()
+}
+
+/// Segment controls live inside the chrome search recess. The reservoir stays clear.
+fn App.segment(mut a: App, r: Rect, label: str, id: u32, selected: bool, danger: bool) needs { Native } {
+    let hot = r.has(a.mx,a.my)
+    let c = if danger { if a.finish == 0 || a.board.enabled { Rgb { r: 0.71, g: 0.025, b: 0.21 } } else { Rgb { r: 1.0, g: 0.47, b: 0.63 } } } else { a.palette.ink }
+    let on = selected || (hot && a.down)
+    if hot || on {
+        a.glass(r, 13.0, if on { c } else { a.palette.sky }, if on { 1.0 } else { 0.78 })
+    }
+    let _ = a.say(label, r.cx(), r.cy(), 13.5, 600.0, if on { a.palette.sky } else { c }, 1.0, 0.5)
+    a.hits.push(Hit { id, r })
+}
+
+fn App.divider(mut a: App, x: f32, y: f32) {
+    a.line(x, y - 8.0, x, y + 8.0, 0.55, a.palette.ink, 0.25, a.palette.ink, 0.25)
+    a.line(x + 1.0, y - 8.0, x + 1.0, y + 8.0, 0.5, WHITE, 0.45, WHITE, 0.45)
+}
+
+fn App.filters(mut a: App, s: Rect) needs { Native } {
+    let names: [str; 3] = ["Videos", "Favorites", "Albums"]
+    let ids: [u32; 3] = [88,89,87]
+    let on: [bool; 3] = [a.query == "videos", a.query == "favorites", a.album]
+    let compact = a.w < 1040.0
+    let widths: [f32; 3] = if compact { [62.0,76.0,65.0] } else { [82.0,99.0,85.0] }
+    let x = s.x + s.w
+    for j in 0..3u64 {
+        a.divider(x, s.cy())
+        let r = Rect { x: x + 3.0, y: s.y + 4.0, w: widths[j] - 5.0, h: 28.0 }
+        a.segment(r, names[j], ids[j], on[j], false)
+        x += widths[j]
+    }
+    a.divider(x, s.cy())
+}
+
+fn App.draw_tools(mut a: App) needs { Native } {
+    if a.state != 2 || a.lib.photos.is_empty() || a.mode == .Clean { return }
+    let t = a.slot()
+    t.w -= 132.0
+    let c = a.palette.sky
+    let mid = t.cx()
+    let y = t.cy()
+    if a.sel.op != 0 {
+        let n = a.sel.pending.len()
+        let note = if a.sel.op == 1 { if a.sel.stopping { "Stopping…" } else { "Downloading  ${a.sel.progress} / $n" } } else { "$n selected" }
+        let _ = a.say(note, mid, y, 14.0, 600.0, a.palette.ink, 1.0, 0.5)
+        if a.sel.op == 1 && !a.sel.stopping { a.segment(Rect { x: t.x + t.w - 74.0, y: y - 14.0, w: 66.0, h: 28.0 }, "Stop", 93, false, true) }
+        return
+    }
+    if a.sel.active || a.out.to == 1.0 {
+        let pick = Rect { x: 181.0, y: 31.0, w: 70.0, h: 30.0 }
+        let color = if a.sel.active { a.palette.ink } else { c }
+        a.glass(pick, 14.0, color, if pick.has(a.mx, a.my) { 1.0 } else { 0.88 })
+        let _ = a.say(if a.sel.active { "Done" } else { "Select" }, pick.cx(), pick.cy(), 13.0, 600.0, if a.sel.active { c } else { a.palette.ink }, 1.0, 0.5)
+        a.hits.push(Hit { id: 80, r: pick })
+    }
+    if !a.sel.active { return }
+    let n = a.sel.count
+    let compact = t.w < 660.0
+    if n == 0 {
+        let _ = a.say("Click items or Shift-click a range", t.x + 18.0, y, 13.5, 500.0, a.palette.ink, 0.86, 0.0)
+        a.segment(Rect { x: t.x + t.w - 90.0, y: y - 14.0, w: 82.0, h: 28.0 }, "Select all", 81, false, false)
+        return
+    }
+    let count = if compact { "$n" } else { "$n selected" }
+    let all = if compact { "All" } else { "Select all" }
+    let save = if compact { "Save" } else { "Download" }
+    let fav = if a.sel.favorites == n { if compact { "Unstar" } else { "Unfavorite" } } else { if compact { "Star" } else { "Favorite" } }
+    let remove = if compact { "Remove" } else { "Remove from album" }
+    let names: [str; 6] = [all, save, fav, "Album", remove, "Delete"]
+    let ids: [u32; 6] = [81, 82, 83, 84, 86, 85]
+    let total = a.measure(count, 13.5, 600.0)
+    for j in 0..6u64 {
+        if j != 4 || a.album { total += a.measure(names[j], 13.5, 600.0) }
+    }
+    let pad = ((t.w - total - 12.0) / (if a.album { 7.0 } else { 6.0 })).min(43.0)
+    let w = a.measure(count, 13.5, 600.0) + pad
+    let x = mid - (total + pad * (if a.album { 7.0 } else { 6.0 })) * 0.5
+    let _ = a.say(count, x + w * 0.5, y, 13.5, 600.0, a.palette.accent, 1.0, 0.5)
+    x += w
+    for j in 0..6u64 {
+        if j == 4 && !a.album { continue }
+        let width = a.measure(names[j], 13.5, 600.0) + pad
+        a.divider(x,y)
+        a.segment(Rect { x: x + 2.0, y: y - 14.0, w: width - 4.0, h: 28.0 }, names[j], ids[j], false, j == 5)
+        x += width
+    }
+}
+
+fn App.badge(mut a: App, i: u64, r: Rect, alpha: f32) needs { Native } {
+    let video = a.lib.photos[i].flags & IS_VIDEO != 0
+    let on = a.sel.active && a.sel.on[i] == 1
+    if on {
+        let c = a.palette.accent
+        let small = r.w < 26.0
+        a.put(Inst { x: r.x, y: r.y, w: r.w, h: r.h, r: c.r, g: c.g, b: c.b, a: alpha, radius: if small { 0.0 } else { 6.0 }, mix: if small { 1.2 } else { 3.0 }, kind: 1 | 4 << 8 })
+        if !small {
+            let x = r.x + r.w - 12.0
+            let y = r.y + 12.0
+            a.put(Inst { x: x - 9.0, y: y - 9.0, w: 18.0, h: 18.0, r: 0.16, g: 0.30, b: 1.0, a: alpha, radius: 9.0, mix: 1.0, kind: 1 })
+            a.line(x - 4.0, y, x - 1.0, y + 3.0, 1.1, WHITE, alpha, WHITE, alpha)
+            a.line(x - 1.0, y + 3.0, x + 4.0, y - 3.0, 1.1, WHITE, alpha, WHITE, alpha)
+        }
+    }
+    if video && r.w > 39.0 {
+        let x = r.x + 12.0
+        let y = r.y + r.h - 12.0
+        let large = r.w >= 75.0
+        let text = if large { duration_text(a.lib.photos[i].pad) } else { "" }
+        let width = if large { a.measure(text, 11.0, 600.0) + 22.0 } else { 16.0 }
+        a.put(Inst { x: x - 8.0, y: y - 8.0, w: width, h: 16.0, r: 0.02, g: 0.02, b: 0.09, a: 0.82 * alpha, radius: 6.0, kind: 1 })
+        for k in 0..4u64 {
+            let h = 3.1 - k.to_f32()
+            a.line(x - 2.0 + k.to_f32() * 1.5, y - h, x - 2.0 + k.to_f32() * 1.5, y + h, 0.75, WHITE, alpha, WHITE, alpha)
+        }
+        if large { let _ = a.say(text, x + 9.0, y, 11.0, 600.0, WHITE, alpha, 0.0) }
+    }
+}
+
+fn App.search_bar(mut a: App, bar: Rect) needs { Native } {
+    let s = bar
+    if !a.sel.active && a.sel.op == 0 {
+        if a.state == 2 && !a.lib.photos.is_empty() {
+            s.w -= if a.w < 1040.0 { 209.0 } else { 272.0 }
+            a.filters(s)
+        }
+        a.hits.push(Hit { r: s, id: 61 })
+        let blink = a.typing && (a.time * 1.6).floor().to_i64() % 2 == 0
+        a.put(Inst { x: s.x + 15.0, y: s.y + 10.0, w: 13.0, h: 13.0, r: a.palette.ink.r, g: a.palette.ink.g, b: a.palette.ink.b, radius: 6.5, mix: 2.0, kind: 1 | 4 << 8 })
+        a.line(s.x + 26.0, s.y + 21.5, s.x + 30.0, s.y + 25.5, 1.1, a.palette.ink, 1.0, a.palette.ink, 1.0)
+        let x = s.x + 42.0
+        if a.query.is_empty() && !a.typing { let _ = a.say("Search", x, s.cy(), 16.0, 500.0, a.palette.ink, 0.62, 0.0) }
+        let query = a.query.clone()
+        let offset: u64 = 0
+        let end = if a.measure(query, 16.0, 600.0) <= s.w - 142.0 { 0 } else { query.len() }
+        while offset < end {
+            let mid = (offset + end) / 2
+            while mid > offset && !query.is_char_boundary(mid) { mid -= 1 }
+            if a.measure(query[mid..query.len()], 16.0, 600.0) <= s.w - 142.0 { end = mid; continue }
+            offset = mid + 1
+            while offset < query.len() && !query.is_char_boundary(offset) { offset += 1 }
+        }
+        let w = a.say(query[offset..query.len()], x, s.cy(), 16.0, 600.0, a.palette.ink, 1.0, 0.0)
+        if blink || (a.typing && a.query.is_empty()) { a.put(Inst { x: x + w - (if w > 0.0 { 1.0 } else { -1.0 }), y: s.y + 9.0, w: 2.0, h: 18.0, r: a.palette.accent.r, g: a.palette.accent.g, b: a.palette.accent.b, radius: 1.0, kind: 1 }) }
+        if !a.query.is_empty() {
+            let q = Rect { x: s.x + s.w - 32.0, y: s.y + 6.0, w: 24.0, h: 24.0 }
+            a.line(q.cx() - 4.0, q.cy() - 4.0, q.cx() + 4.0, q.cy() + 4.0, 0.9, a.palette.ink, 0.8, a.palette.ink, 0.8)
+            a.line(q.cx() + 4.0, q.cy() - 4.0, q.cx() - 4.0, q.cy() + 4.0, 0.9, a.palette.ink, 0.8, a.palette.ink, 0.8)
+            a.hits.push(Hit { r: q, id: 60 })
+            if a.out.to == 1.0 { let _ = a.say("${a.shown.len()}", s.x + s.w - 42.0, s.cy(), 16.0, 700.0, a.palette.accent, 1.0, 1.0) }
+        } else if s.w > 378.0 && a.tagged < a.lib.photos.len() && a.tagged > 0 {
+            let _ = a.say("Learning what is in your photos  ${a.tagged * 100 / a.lib.photos.len()}%", s.x + s.w - 18.0, s.cy(), 13.0, 500.0, a.palette.ink, 0.7, 1.0)
+        }
+    }
+}
+
+// The print and its date share a hinge at the center of the sheet.
+fn App.draw_print(mut a: App, j: u64, alpha: f32, mut asks: u64) needs { Native } {
+    let p = a.board.prints[j]
+    let i = p.id.to_u64()
+    let front = j+1 == a.board.prints.len()
+    let picked: f32 = if front { a.board.lift.x } else { 0.0 }
+    let hover: f32 = if a.hover == i && !a.down { a.hot.x } else { 0.0 }
+    let turn: f32 = if a.board.reverse == i { std.f32.clamp(a.board.flip.x,0.0,1.0) } else { 0.0 }
+    let fold = 1.0 - (turn*std.f32.PI).cos().abs()
+    let lift = (picked + 0.085*hover + 0.64*fold).min(1.0)
+    let scale = 1.0 + 0.047*lift
+    let s = a.board_scale()*scale
+    let angle = print_angle(p.slot)*(1.0-0.33*lift) + (if front { a.board.tilt.x } else { 0.0 })
+    let r = a.paper_rect(p)
+    let slide = 1.0 - soft(a.board.reveal.x*(1.0 + 0.045*j.to_f32()))
+    let w = r.w*scale
+    let h = r.h*scale
+    let cx = r.cx()+slide*a.board.direction*(50.0+10.0*j.to_f32())*s
+    let cy = r.cy()-6.0*lift*s
+    let t = alpha*(1.0-slide)
+    let c = a.lib.tint[i]
+    let base = a.copy_of(i,false,mut asks)
+    let fine = a.copy_of(i,true,mut asks)
+    let got = if fine.0 > 0.0 && (base.0 == 0.0 || fine.1 > 0.65) { fine } else { base }
+    let image = if a.lib.photos[i].flags & HAS_THUMB != 0 { i.to_f32() } else { -1.0 }
+    let light = std.f32.clamp((a.mx-cx)/w + 0.38*(a.my-cy)/h,-1.5,1.5)
+    let flags = p.slot | (fold*511.0).round().to_u32() << 6
+    if turn >= 0.5 { flags |= 32 }
+    if a.lib.photos[i].flags & IS_VIDEO != 0 { flags |= 8 }
+    if a.sel.active && a.sel.on[i] == 1 { flags |= 16 }
+    a.put(Inst { x: cx-w*0.5, y: cy-h*0.5, w, h, u0: image, v0: got.0, u1: got.1, v1: s,
+        r: c.r, g: c.g, b: c.b, a: t, radius: angle, mix: lift, fx: light, kind: 11 | flags << 8 })
+    let label = date_text(day_of(a.lib.photos[i].t))
+    let paper = Rect { x:cx-w*0.5, y:cy-h*0.5, w, h }
+    let ink = Rgb { r:0.19, g:0.23, b:0.30 }
+    if turn < 0.5 {
+        a.print_line(label,paper,angle,fold,h*0.5-13.5*s,11.0,ink,t,false)
+    } else {
+        let photo = a.lib.photos[i]
+        let city = a.lib.city[i]
+        let medium = if photo.flags & IS_VIDEO != 0 { "Video" } else if photo.flags & IS_SCREENSHOT != 0 { "Screenshot" } else { "Photo" }
+        let place = if city == 0 { medium } else { a.lib.cities[city-1].name.clone() }
+        let px = "${photo.w} × ${photo.h}"
+        let code = "G  /  0${p.slot+1}"
+        a.print_line(place,paper,angle,fold,-26.0*s,21.0,a.palette.accent,t,true)
+        a.print_line(label,paper,angle,fold,1.0*s,14.0,ink,t,true)
+        a.print_line(px,paper,angle,fold,22.0*s,12.0,ink,t*0.72,true)
+        a.print_line(code,paper,angle,fold,h*0.5-19.0*s,10.0,a.palette.accent,t,true)
+    }
+}
+
+fn App.print_line(mut a: App, label: str, r: Rect, angle: f32, fold: f32, y: f32, size: f32, ink: Rgb, alpha: f32, center: bool) needs { Native } {
+    let text = TextBox {}
+    let s = a.board_scale()
+    Native.text(std.bytes.of_str(label),(size*s*2.0).round()*0.5,600.0,mut text)
+    let width = text.w.min(r.w-24.0*s)
+    let u: f32 = if center { 0.0 } else { (-r.w*0.5 + 12.0*s + width*0.5)*(1.0-fold) }
+    a.put(Inst { x:r.cx()+u*angle.cos()-y*angle.sin()-width*0.5, y:r.cy()+u*angle.sin()+y*angle.cos()-text.h*0.5,
+        w:width, h:text.h, u0:text.u0, v0:text.v0, u1:text.u1, v1:text.v1, r:ink.r, g:ink.g, b:ink.b, a:alpha,
+        radius:angle, mix:fold, kind:13 })
+}
+
+fn App.draw_board(mut a: App, mut asks: u64) needs { Native } {
+    if a.out.to == 1.0 || a.board.prints.is_empty() { return }
+    let s = a.board_scale()
+    let opacity = (1.0 - 0.87*ease(a.lens.x))*(1.0-ease(a.out.x))
+    let alpha = soft(a.board.reveal.x)*opacity
+    let start = a.w*0.5
+    let mid = (a.h-38.0)*0.5
+    let n = a.board.prints.len()
+    // A dragged print comes forward, above the stickers, and stays there.
+    let stop = n
+    for j in 0..n {
+        if a.board.prints[j].x >= 0.0 { stop = j; break }
+        if a.board.prints[j].id.to_u64() != a.board.reverse { a.draw_print(j,opacity,mut asks) }
+    }
+    if !a.typing && !a.sel.active {
+        a.put(Inst { x:start-185.0*s, y:mid-263.0*s, w:370.0*s, h:110.0*s, a:alpha, radius:0.13+1.1*a.mx/a.w, fx:0.10, kind:2 | 4 << 8 })
+    }
+    a.put(Inst { x:start-311.0*s, y:mid+67.0*s, w:150.0*s, h:140.0*s, a:alpha, radius:1.75*a.mx/a.w, fx:0.23, kind:2 | 6 << 8 })
+    let r = a.board_ticket()
+    let over = a.on_board() && a.ticket_hit() && !a.down
+    a.put(Inst { x:r.x, y:r.y, w:r.w, h:r.h, a:alpha, radius:1.6*a.mx/a.w-0.68, mix:if over { 0.10 } else { 0.0 }, fx:-0.21, kind:2 | 5 << 8 })
+    for j in stop..n { if a.board.prints[j].id.to_u64() != a.board.reverse { a.draw_print(j,opacity,mut asks) } }
+    if a.board.reverse != NONE {
+        for j in 0..n { if a.board.prints[j].id.to_u64() == a.board.reverse { a.draw_print(j,opacity,mut asks) } }
+    }
+}
+
+fn App.tray(mut a: App, cx: f32, cy: f32, w: f32) {
+    a.put(Inst { x: cx-w*0.5, y: cy-23.0, w, h: 46.0, radius: 23.0, kind: 14 })
+}
+
+fn App.board_arrow(mut a: App, x: f32, y: f32, left: bool) {
+    let d: f32 = if left { -1.0 } else { 1.0 }
+    let r = Rect { x:x-18.0, y:y-18.0, w:36.0, h:36.0 }
+    let ink = a.palette.ink
+    if r.has(a.mx,a.my) { a.glass(r,18.0,WHITE,if a.down { 0.36 } else { 0.95 }) }
+    a.line(x-2.0*d,y-5.0,x+3.0*d,y,1.3,ink,1.0,ink,1.0)
+    a.line(x+3.0*d,y,x-2.0*d,y+5.0,1.3,ink,1.0,ink,1.0)
+    a.hits.push(Hit { r, id: if left { 96 } else { 97 } })
+}
+
+fn App.draw_magnet_tools(mut a: App) needs { Native } {
+    let ink = a.palette.ink
+    let accent = a.palette.accent
+    let traffic: [Rgb; 3] = [Rgb { r:0.99, g:0.27, b:0.29 }, Rgb { r:1.0, g:0.67, b:0.11 }, Rgb { r:0.10, g:0.79, b:0.37 }]
+    for j in 0..3u64 {
+        let c = traffic[j]
+        let x = 24.0+j.to_f32()*20.0
+        let r = Rect { x:x-9.0, y:21.0, w:18.0, h:18.0 }
+        a.glass(Rect {x:x-6.5,y:23.5,w:13.0,h:13.0},6.5,c,if r.has(a.mx,a.my) { 0.7 } else { 1.0 })
+        a.hits.push(Hit { r, id: 50+j.to_u32() })
+    }
+    for j in 0..3u64 {
+        let x = 86.0 + 5.0*j.to_f32()
+        a.line(x,36.0,x+4.5,24.0,1.9,accent,1.0,accent,1.0)
+    }
+    let _ = a.say("Grain",108.0,30.0,20.0,800.0,ink,1.0,0.0)
+    if a.state != 2 || a.lib.photos.is_empty() { return }
+    let board = a.on_board()
+    if board && !a.typing && !a.sel.active && a.sel.op == 0 {
+        a.tray(a.w-81.0,30.0,118.0)
+        a.segment(Rect { x:a.w-136.0,y:14.0,w:110.0,h:32.0 },"+  Sources",62,false,false)
+    }
+    if !board || a.typing || a.sel.active || a.sel.op != 0 {
+        let bar = a.slot()
+        bar.w -= 132.0
+        a.glass(bar,18.0,WHITE,0.79)
+        a.search_bar(bar)
+        a.draw_tools()
+    }
+    let y = a.h-39.0
+    let x = a.w*0.5
+    if a.sel.op != 0 { return }
+    if a.sel.active {
+        if a.sel.count >= 1 && a.sel.count <= 6 { a.gel("Pin to board",x,y,99,accent,1.0) }
+        return
+    }
+    if board {
+        a.tray(107.0,y,172.0)
+        a.segment(Rect { x:27.0, y:y-16.0, w:84.0, h:32.0 },"Library",95,false,false)
+        a.divider(112.0,y)
+        a.segment(Rect { x:116.0, y:y-16.0, w:70.0, h:32.0 },"Earth",11,false,false)
+        a.tray(a.w-113.0,y,184.0)
+        a.segment(Rect { x:a.w-199.0, y:y-16.0, w:91.0, h:32.0 },"Clean up",12,false,false)
+        a.divider(a.w-106.0,y)
+        a.segment(Rect { x:a.w-104.0, y:y-16.0, w:77.0, h:32.0 },"Classic",101,false,false)
+        a.tray(x,y,336.0)
+        let title = a.board.sheets[a.board.page].title.clone()
+        let label = if a.measure(title,16.0,700.0) <= 137.0 { title } else { "Board ${a.board.page+1}" }
+        let _ = a.say(label,x-50.0,y,16.0,700.0,ink,1.0,0.5)
+        a.hits.push(Hit { id:100, r:Rect { x:x-120.0, y:y-17.0, w:140.0, h:34.0 } })
+        if a.board.sheets.len() > 1 {
+            a.board_arrow(x-143.0,y,true)
+            a.board_arrow(x+43.0,y,false)
+        }
+        a.divider(x+67.0,y)
+        a.segment(Rect { x:x+71.0, y:y-15.0, w:57.0, h:30.0 },"Reset",98,false,false)
+        let search = Rect { x:x+130.0, y:y-16.0, w:32.0, h:32.0 }
+        if search.has(a.mx,a.my) { a.glass(search,16.0,WHITE,0.90) }
+        a.put(Inst { x:x+137.0, y:y-8.0, w:13.0, h:13.0, r:ink.r, g:ink.g, b:ink.b, radius:6.5, mix:2.0, kind:1 | 4 << 8 })
+        a.line(x+148.0,y+3.0,x+153.0,y+8.0,1.2,ink,1.0,ink,1.0)
+        a.hits.push(Hit { r:search, id:61 })
+    } else {
+        a.tray(x,y,368.0)
+        let labels:[str;4] = ["Magnet","Library","Earth","Clean up"]
+        let ids:[u32;4] = [94,95,11,12]
+        let active:[bool;4] = [a.mode == .Strip && a.board.home,a.mode == .Strip && !a.board.home,a.mode == .Globe,a.mode == .Clean]
+        for j in 0..4u64 { a.segment(Rect { x:x-176.0+88.0*j.to_f32(), y:y-16.0, w:86.0, h:32.0 },labels[j],ids[j],active[j],false) }
+    }
+}

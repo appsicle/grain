@@ -1,0 +1,226 @@
+namespace grain
+
+pub struct Selection {
+    active: bool = false
+    // Also consumed by the strip shader. 0 = plain, 1 = selected, 2 = removed.
+    on: Vec<u8> = []
+    removed: bool = false
+    count: u64 = 0
+    favorites: u64 = 0
+    anchor: u64 = std.u64.MAX
+    // The in-flight list never changes, even when Photos has a sheet open.
+    pending: Vec<u32> = []
+    op: u32 = 0
+    progress: u64 = 0
+    stopping: bool = false
+}
+
+pub fn App.deselect(mut a: App) {
+    if !a.sel.active { return }
+    if a.sel.removed {
+        for i in 0..a.sel.on.len() { if a.sel.on[i] == 1 { a.sel.on[i] = 0 } }
+    } else { a.sel.on = Vec.filled<u8>(a.lib.photos.len(), 0) }
+    a.sel.count = 0
+    a.sel.favorites = 0
+    a.sel.anchor = NONE
+    a.sel.active = false
+}
+
+fn App.set_selected(mut a: App, i: u64, on: bool) {
+    if i >= a.sel.on.len() || a.lib.mark[i] == 3 || (a.sel.on[i] > 0) == on { return }
+    let fav = a.lib.photos[i].flags & IS_FAVORITE != 0
+    if on {
+        a.sel.count += 1
+        if fav { a.sel.favorites += 1 }
+        a.sel.on[i] = 1
+    } else {
+        a.sel.count -= 1
+        if fav { a.sel.favorites -= 1 }
+        a.sel.on[i] = 0
+    }
+}
+
+pub fn App.select_item(mut a: App, i: u64, extend: bool) {
+    if a.sel.op != 0 || i >= a.sel.on.len() || a.mode == .Clean || a.lib.mark[i] == 3 { return }
+    if a.out.to == 1.0 && a.lit[i] == 0 { return }
+    a.sel.active = true
+    a.typing = false
+    if extend && a.sel.anchor != NONE {
+        let first = if i < a.sel.anchor { i } else { a.sel.anchor }
+        let last = if i < a.sel.anchor { a.sel.anchor } else { i }
+        if a.board_scope() {
+            for p in a.board.prints {
+                let j = p.id.to_u64()
+                if j >= first && j <= last { a.set_selected(j,true) }
+            }
+        } else {
+            for j in first..last + 1 {
+                if a.out.to == 0.0 || a.lit[j] == 1 { a.set_selected(j,true) }
+            }
+        }
+    } else { a.set_selected(i, a.sel.on[i] == 0); a.sel.anchor = i }
+}
+
+/// Starting a selection outside a filter puts the clicked item in its own grid.
+/// An existing selection keeps its original scope when the viewer moves on.
+pub fn App.select_visible(mut a: App, i: u64, extend: bool) needs { Native } {
+    if a.sel.op != 0 || i >= a.sel.on.len() || a.lib.mark[i] == 3 { return }
+    if !a.sel.active && a.out.to == 1.0 && a.lit[i] == 0 {
+        a.query = ""
+        a.album = false
+        a.gather_section(a.lib.section_of[i], true)
+        a.follow(i)
+    }
+    a.select_item(i, extend)
+}
+
+pub fn App.select_all(mut a: App) {
+    if a.sel.op != 0 || a.mode == .Clean || (a.mode == .Globe && a.out.to == 0.0) || a.lib.photos.is_empty() { return }
+    a.typing = false
+    a.sel.active = true
+    if a.board_scope() { for p in a.board.prints { a.set_selected(p.id.to_u64(),true) }; return }
+    if a.out.to == 1.0 { for i in a.shown { a.set_selected(i, true) } }
+    else { for i in 0..a.lib.photos.len() { a.set_selected(i, true) } }
+}
+
+pub fn App.submit(mut a: App, op: u32) needs { Native } {
+    if a.sel.op != 0 || a.sel.count == 0 || !a.pending_delete.is_empty() { return }
+    a.sel.pending.clear()
+    for i in 0..a.sel.on.len() { if a.sel.on[i] == 1 && a.lib.mark[i] != 3 { a.sel.pending.push(i.to_u32()) } }
+    if a.sel.pending.is_empty() { return }
+    a.sel.op = op
+    a.sel.progress = 0
+    a.sel.stopping = false
+    Native.bulk(op, a.sel.pending)
+}
+
+pub fn App.mark_deleted(mut a: App, i: u64) {
+    a.lib.mark[i] = 3
+    a.sel.on[i] = 2
+    a.sel.removed = true
+}
+
+/// Called only after Photos confirms the change. Pending IDs are in library order.
+pub fn App.apply_selection(mut a: App, op: u32) -> Vec<u64> {
+    let group: Vec<u64> = []
+    if a.out.to == 1.0 && (op == 5 || op == 6) {
+        let k: u64 = 0
+        for i in a.shown {
+            while k < a.sel.pending.len() && a.sel.pending[k].to_u64() < i { k += 1 }
+            if k == a.sel.pending.len() || a.sel.pending[k].to_u64() != i { group.push(i) }
+        }
+    }
+    if op == 1 || op == 4 || op == 6 { return group }
+    for id in a.sel.pending {
+        let i = id.to_u64()
+        if op == 5 { a.mark_deleted(i) }
+        if op == 2 { a.lib.photos[i].flags |= IS_FAVORITE }
+        if op == 3 && a.lib.photos[i].flags & IS_FAVORITE != 0 { a.lib.photos[i].flags -= IS_FAVORITE }
+    }
+    a.lib.refresh_live()
+    a.plan_dirty = true
+    group
+}
+
+pub fn App.finish_bulk(mut a: App, e: Event) needs { Native } {
+    let op = a.sel.op
+    if op == 0 || op != e.mods { return }
+    let n = a.sel.pending.len()
+    a.sel.op = 0
+    if e.a == 1 {
+        let filter = a.out.to == 1.0 && (op == 5 || op == 6)
+        let group = a.apply_selection(op)
+        if op == 5 && a.board.enabled { a.rebuild_boards() }
+        if op == 5 || op == 6 {
+            if a.photo != NONE { a.stop_movie(); a.photo = NONE; a.other = NONE; a.lens = Spring {} }
+            if filter {
+                let in_album = a.album
+                let on_board = a.board.group
+                let count = group.len()
+                let title = a.title.clone()
+                a.gather(move group, move title, "$count items")
+                a.out.x = 1.0
+                a.album = in_album
+                a.board.group = on_board
+            }
+        }
+        if op == 2 || op == 3 {
+            a.lib.reindex()
+            if !a.query.is_empty() { a.find() }
+        }
+        a.deselect()
+        a.lib_note = match op {
+            1 => "$n downloaded"
+            2 => "$n added to Favorites"
+            3 => "$n removed from Favorites"
+            4 => "$n added to album"
+            5 => "$n moved to Recently Deleted"
+            _ => "$n removed from album"
+        }
+        a.play(a.snd.done, 0.55, 1.0)
+    } else if e.a == 2 { a.lib_note = "Couldn’t complete that action" }
+    else if e.a == 3 { a.lib_note = "Sample library only" }
+    else if e.a == 5 { a.lib_note = "Read-only selection. Nothing changed." }
+    else if e.a == 4 { a.lib_note = "${e.b} of $n downloaded" }
+    a.sel.pending.clear()
+}
+
+pub fn App.open_album(mut a: App, e: Event) needs { Native } {
+    if e.b == 0 { return }
+    let ids: Vec<u32> = Vec.filled<u32>(e.a.to_u64(), 0)
+    let buf: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let k = Native.album(mut ids, mut buf).to_u64()
+    let title = std.text.from_utf8_lossy(buf.view_of()[0..k])
+    let group: Vec<u64> = []
+    for id in ids { let i = id.to_u64(); if i < a.lib.photos.len() && a.lib.mark[i] != 3 { group.push(i) } }
+    let n = group.len()
+    a.go(.Strip)
+    a.gather(move group, move title, "$n items")
+    a.album = true
+}
+
+pub fn App.stop_movie(mut a: App) needs { Native } {
+    a.autoplay = false
+    if a.movie > 0 { Native.stop_movie(); a.movie = 0 }
+}
+pub fn App.movie_button(mut a: App) needs { Native } {
+    if a.photo == NONE || a.lib.photos[a.photo].flags & IS_VIDEO == 0 { return }
+    a.autoplay = false
+    if a.movie > 0 { a.stop_movie(); return }
+    let r = a.framed(a.photo)
+    Native.movie_rect(r.x, r.y, r.w, r.h)
+    a.movie = 1
+    Native.play_movie(a.photo.to_u32())
+}
+
+pub fn duration_text(seconds: u32) -> str {
+    let sec = seconds % 60
+    let pad = if sec < 10 { "0" } else { "" }
+    "${seconds / 60}:$pad$sec"
+}
+
+pub fn App.organize_action(mut a: App, id: u32) needs { Native } {
+    if id == 93 { if a.sel.op == 1 { a.sel.stopping = true; Native.cancel_export() }; return }
+    if a.sel.op != 0 { return }
+    match id {
+        80 => {
+            if a.sel.active { a.deselect() }
+            else {
+                a.typing = false
+                if a.photo != NONE { a.select_visible(a.photo, false); a.leave() }
+                else { a.sel.active = true }
+            }
+        }
+        81 => a.select_all()
+        82 => a.submit(1)
+        83 => a.submit(if a.sel.count == a.sel.favorites { 3 } else { 2 })
+        84 => a.submit(4)
+        85 => a.submit(5)
+        86 => { if a.album { a.submit(6) } }
+        87 => Native.albums()
+        88 => { let active = a.query == "videos"; a.go(.Strip); if !active { a.query = "videos"; a.find() } }
+        89 => { let active = a.query == "favorites"; a.go(.Strip); if !active { a.query = "favorites"; a.find() } }
+        90 => a.movie_button()
+        _ => {}
+    }
+}

@@ -1,0 +1,37 @@
+namespace grain
+
+@derive(Copy) pub struct Palette {
+    sky: Rgb = Rgb { r: 0.935, g: 0.948, b: 1.0 }
+    floor: Rgb = Rgb { r: 0.80, g: 0.835, b: 0.985 }
+    ink: Rgb = Rgb { r: 0.165, g: 0.11, b: 0.47 }
+    accent: Rgb = Rgb { r: 0.42, g: 0.17, b: 1.0 }
+    hot: Rgb = Rgb { r: 0.90, g: 0.14, b: 0.62 }
+    water: Rgb = Rgb { r: 0.44, g: 0.50, b: 0.95 }
+}
+
+pub fn colours(i: u32) -> Palette {
+    if i == 0 { return Palette {} }
+    let p = Palette { ink: Rgb { r: 0.94, g: 0.96, b: 1.0 }, sky: Rgb { r: 0.058, g: 0.065, b: 0.123 }, floor: Rgb { r: 0.014, g: 0.013, b: 0.04 }, accent: Rgb { r: 0.18, g: 0.92, b: 1.0 }, hot: Rgb { r: 1.0, g: 0.15, b: 0.54 }, water: Rgb { r: 0.08, g: 0.30, b: 0.57 } }
+    if i == 2 {
+        p.sky = Rgb { r: 0.14, g: 0.10, b: 0.28 }
+        p.floor = Rgb { r: 0.02, g: 0.1, b: 0.18 }
+        p.accent = Rgb { r: 0.60, g: 1.0, b: 0.89 }
+        p.water = Rgb { r: 0.46, g: 0.12, b: 0.79 }
+    } else if i == 3 {
+        p.sky = Rgb { r: 0.045, g: 0.095, b: 0.32 }
+        p.floor = Rgb { r: 0.012, g: 0.021, b: 0.088 }
+        p.accent = Rgb { r: 0.26, g: 0.74, b: 1.0 }
+        p.hot = Rgb { r: 1.0, g: 0.37, b: 0.15 }
+        p.water = Rgb { r: 0.045, g: 0.20, b: 0.96 }
+    } else if i == 4 {
+        p.sky = Rgb { r: 0.21, g: 0.04, b: 0.088 }
+        p.floor = Rgb { r: 0.045, g: 0.014, b: 0.04 }
+        p.accent = Rgb { r: 1.0, g: 0.44, b: 0.57 }
+        p.hot = Rgb { r: 1.0, g: 0.07, b: 0.24 }
+        p.water = Rgb { r: 0.73, g: 0.02, b: 0.15 }
+    }
+    p
+}
+pub fn App.recolour(mut a: App, i: u32) needs { Native } {
+    if Native.theme(i) == 1 { a.finish = i; if !a.board.enabled { a.palette = colours(i) } }
+}

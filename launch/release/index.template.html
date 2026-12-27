@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="canonical" href="https://getgrain.pages.dev/">
+<meta property="og:title" content="Grain — Every photo. One roll.">
+<meta property="og:description" content="A photo and video organizer for Mac.">
+<meta property="og:url" content="https://getgrain.pages.dev/">
+<meta property="og:image" content="https://getgrain.pages.dev/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" as="font" href="media/grain.woff2" type="font/woff2" crossorigin>
+<link rel="preload" as="image" href="media/prints/226.webp">
+<meta name="theme-color" content="#dfebfe">
+<title>Grain — One camera roll for Mac</title>
+<meta name="description" content="Bring your photos and videos into one timeline. Drag prints, search your memories and fly between places.">
+<link rel="icon" type="image/png" href="grain-icon.png">
+<link rel="stylesheet" href="style.css?v=18">
+<script defer src="site.js?v=18"></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="download" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4q0-2.6 2.3-1.3l13 7.7q2.1 1.4 0 2.9L8.3 21.1Q6 22.4 6 20Z"/></symbol>
+<symbol id="next" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/></symbol>
+</svg>
+<main id="journey"><div id="viewport">
+<section class="metal" id="top">
+<header class="frame">
+<a href="#top" class="brand" aria-label="Grain home"><i></i>Grain</a>
+<nav aria-label="Main"><a id="enter" href="#inside"><span>Enter Grain</span><svg><use href="#next"/></svg></a><button class="watch">Play film</button></nav>
+<a class="navcta" download href="Grain-0.9.dmg">Get Grain <svg><use href="#download"/></svg></a>
+</header>
+<div class="depth" aria-hidden="true"></div>
+<div id="table">
+<div class="hero frame">
+<div class="intro">
+<h1>Every photo.<br><em>One roll.</em></h1>
+<div class="actions">
+<a class="button primary" href="Grain-0.9.dmg" download><svg><use href="#download"/></svg>Download for Mac</a>
+<button class="button glass watch"><svg><use href="#play"/></svg>Play film <small>0:38</small></button>
+</div>
+<p class="requirements">Apple silicon &nbsp;·&nbsp; macOS 15 or later</p>
+</div>
+<div class="board" role="group" aria-label="Drag prints to rearrange them. Click to open.">
+<button class="print lights" data-id="213" aria-label="Open the dance floor photo"><img src="media/prints/213.webp" alt="Friends under blue lasers"><b class="tape"></b></button>
+<button class="print street" data-id="173" aria-label="Open the Tokyo street photo"><img src="media/prints/173.webp" alt="Tokyo neon through a rainy window"><b class="pin"></b></button>
+<button class="print friends" data-id="226" aria-label="Open the group photo"><img fetchpriority="high" src="media/prints/226.webp" alt="A group selfie at the show"><b class="pin blue"></b><span class="caption"><span>02:16 AM</span><i></i></span></button>
+<button class="print confetti" data-id="9" aria-label="Open the concert photo"><img src="media/prints/9.webp" alt="Blue light and confetti over the crowd"><b class="tape pink"></b></button>
+<div class="sticker" aria-hidden="true"><span>Tokyo</span></div>
+<svg class="smile" viewBox="0 0 128 128" aria-hidden="true"><path fill="#ff4026" stroke="white" stroke-width="5" stroke-linejoin="round" d="M62 3 73 28 95 10 90 35 119 30 104 53 125 64 103 73 120 97 92 91 96 119 73 102 63 125 52 102 30 118 34 92 8 97 24 74 3 63 25 52 9 30 34 35 29 10 52 28Z"/><path d="M53 48v9m21-9v9M42 70Q64 97 86 70" stroke="white" stroke-width="6" stroke-linecap="round" fill="none"/></svg>
+<button class="reset" aria-label="Reset print positions" hidden>↺ Reset</button>
+</div>
+</div>
+<button class="peek">Scroll to enter <svg><use href="#next"/></svg></button>
+<div class="filmstrip" aria-label="Open a photo from the filmstrip"><div id="reel"></div></div>
+</div>
+<div class="tunnel" aria-hidden="true"></div>
+<section id="inside" class="product" inert><h2>Inside Grain</h2>
+<div class="modes" role="group" aria-label="Explore Grain">
+<button aria-pressed="true">Magnet</button><button aria-pressed="false">Search</button><button aria-pressed="false">Earth</button><button aria-pressed="false">Videos</button><button aria-pressed="false">Organize</button><button aria-pressed="false">Clean up</button>
+</div>
+<div class="screen">
+<video muted playsinline preload="none" poster="media/board.webp" aria-label="Magnet demo"></video>
+<button class="pause" aria-label="Play demo">▶</button>
+</div>
+<p class="feature" aria-live="polite">Drag a print. Flip it over. Pin your favorites.</p>
+</section>
+</section>
+</div></main>
+<dialog id="cinema" aria-label="Grain — After Hours"><button class="close" aria-label="Close film">×</button><video controls playsinline preload="none" src="grain.mp4" poster="media/poster.webp"></video></dialog>
+<dialog id="viewer" aria-label="Photo viewer"><button class="close" aria-label="Close photo">×</button><img alt=""><div class="controls"><button aria-label="Previous photo" id="prev">←</button><output></output><button aria-label="Next photo" id="nextPhoto">→</button></div></dialog>
+</body></html>

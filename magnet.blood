@@ -1,0 +1,320 @@
+/// Positions are relative to the window. The native store uses stable PhotoKit IDs.
+namespace grain
+
+@repr(C) @derive(Copy)
+pub struct Print { id: u32, slot: u32, x: f32, y: f32 }
+pub struct Sheet { key: u32, title: str, items: Vec<u64> }
+pub struct Magnet {
+    enabled: bool = false
+    home: bool = true
+    custom: bool = false
+    sheets: Vec<Sheet> = []
+    page: u64 = 0
+    prints: Vec<Print> = []
+    last_x: f32 = 0.0
+    last_y: f32 = 0.0
+    lift: Spring = Spring { k: 440.0, z: 0.82 }
+    tilt: Spring = Spring { k: 300.0, z: 0.63 }
+    reveal: Spring = Spring { k: 340.0, z: 0.95 }
+    direction: f32 = 1.0
+    active: u64 = std.u64.MAX
+    reverse: u64 = std.u64.MAX
+    flip: Spring = Spring { k: 335.0, z: 0.91 }
+    group: bool = false
+}
+
+pub fn App.board_scope(a: App) -> bool {
+    a.board.enabled && a.board.home && a.mode == .Strip && a.out.to == 0.0
+}
+
+pub fn App.on_board(a: App) -> bool {
+    a.board_scope() && a.photo == NONE && !a.board.prints.is_empty()
+}
+
+pub fn App.board_scale(a: App) -> f32 { (a.w / 1100.0).min((a.h - 56.0) / 550.0) }
+
+fn layout_print(slot: u32) -> Rect {
+    match slot {
+        0 => Rect { x: 385.0, y: 97.0, w: 303.0, h: 385.0 }
+        1 => Rect { x: 71.0, y: 95.0, w: 248.0, h: 245.0 }
+        2 => Rect { x: 769.0, y: 54.0, w: 254.0, h: 257.0 }
+        3 => Rect { x: 119.0, y: 306.0, w: 195.0, h: 202.0 }
+        4 => Rect { x: 664.0, y: 275.0, w: 166.0, h: 192.0 }
+        _ => Rect { x: 295.0, y: 151.0, w: 129.0, h: 154.0 }
+    }
+}
+
+pub fn print_angle(slot: u32) -> f32 {
+    let degrees: [f32; 6] = [-5.0,-9.0,9.0,8.0,-8.0,11.0]
+    degrees[slot.to_u64()] * 0.017453293
+}
+
+pub fn App.paper_rect(a: App, p: Print) -> Rect {
+    let s = a.board_scale()
+    let r = layout_print(p.slot)
+    let w = r.w*s
+    let h = r.h*s
+    let x = if p.x < 0.0 { a.w*0.5 + (r.cx()-550.0)*s } else { a.w*p.x }
+    let y = if p.y < 0.0 { (a.h-38.0)*0.5 + (r.cy()-275.0)*s } else { a.h*p.y }
+    Rect { x: std.f32.clamp(x-w*0.5, 15.0, a.w-w-15.0), y: std.f32.clamp(y-h*0.5, 50.0, a.h-h-77.0), w, h }
+}
+
+pub fn rotated_hit(r: Rect, angle: f32, x: f32, y: f32) -> bool {
+    let u = x-r.cx()
+    let v = y-r.cy()
+    (u*angle.cos()+v*angle.sin()).abs() <= r.w*0.5 && (v*angle.cos()-u*angle.sin()).abs() <= r.h*0.5
+}
+
+/// The front print wins, including at the corners of a rotated card.
+pub fn App.print_at(a: App, x: f32, y: f32) -> u64 {
+    let n = a.board.prints.len()
+    if a.board.reverse != NONE {
+        for j in 0..n {
+            let p = a.board.prints[j]
+            if p.id.to_u64() == a.board.reverse && rotated_hit(a.paper_rect(p), print_angle(p.slot), x, y) { return j }
+        }
+    }
+    for k in 0..n {
+        let j = n-k-1
+        let p = a.board.prints[j]
+        if rotated_hit(a.paper_rect(p), print_angle(p.slot), x, y) { return j }
+    }
+    NONE
+}
+
+pub fn App.turn_print(mut a: App, j: u64) {
+    if j >= a.board.prints.len() || !a.on_board() || a.sel.active || a.sel.op != 0 { return }
+    let id = a.board.prints[j].id.to_u64()
+    if id == a.board.reverse {
+        a.board.flip.to = 1.0-a.board.flip.to
+    } else {
+        a.board.reverse = id
+        a.board.flip = Spring { k: 335.0, z: 0.91, to: 1.0 }
+    }
+}
+
+pub fn App.pick_print(mut a: App, j: u64) {
+    if j >= a.board.prints.len() { return }
+    let p = a.board.prints[j]
+    let r = a.paper_rect(p)
+    if a.board.reverse != p.id.to_u64() { a.board.reverse = NONE }
+    a.board.last_x = a.mx-r.cx()
+    a.board.last_y = a.my-r.cy()
+    a.board.active = j
+    a.board.lift = Spring { k: 470.0, z: 0.64 }
+    a.board.tilt = Spring { k: 315.0, z: 0.57 }
+}
+
+pub fn App.drag_print(mut a: App) {
+    if a.board.active >= a.board.prints.len() || a.moved < 4.0 { return }
+    let j = a.board.active
+    let p = a.board.prints[j]
+    let n = a.board.prints.len()
+    for k in j+1..n { a.board.prints[k-1] = a.board.prints[k] }
+    p.x = std.f32.clamp((a.mx-a.board.last_x)/a.w, 0.0, 1.0)
+    p.y = std.f32.clamp((a.my-a.board.last_y)/a.h, 0.0, 1.0)
+    let r = a.paper_rect(p)
+    p.x = r.cx()/a.w
+    p.y = r.cy()/a.h
+    a.board.prints[n-1] = p
+    a.board.active = n-1
+    a.board.lift.to = 1.0
+}
+
+pub fn App.board_sheets(mut a: App, pins: Vec<u64>) {
+    a.board.sheets = []
+    a.board.custom = false
+    let saved: Vec<u64> = []
+    for i in pins {
+        if saved.len() >= 6 { break }
+        if i >= a.lib.mark.len() || a.lib.mark[i] == 3 { continue }
+        let duplicate = false
+        for prev in saved { if i == prev { duplicate = true } }
+        if !duplicate { saved.push(i) }
+    }
+    if !saved.is_empty() {
+        a.board.custom = true
+        a.board.sheets.push(Sheet { key: 1, title: "My prints", items: move saved })
+    }
+    let pages: Map<u64,u64> = Map.new()
+    for place in a.lib.places {
+        if place.n < 3 { continue }
+        pages.insert(place.city+1, a.board.sheets.len())
+        a.board.sheets.push(Sheet { key: place.city.to_u32()+3, title: a.lib.cities[place.city].name.clone(), items: [] })
+    }
+    for i in a.lib.timeline {
+        let page = pages.lookup(a.lib.city[i]) ?? NONE
+        if page != NONE { a.board.sheets[page].items.push(i) }
+    }
+    if !a.lib.timeline.is_empty() {
+        let ids: Vec<u64> = []
+        for i in a.lib.timeline { ids.push(i) }
+        a.board.sheets.push(Sheet { key: 2, title: "Library", items: move ids })
+    }
+    a.board.page = 0
+}
+
+pub fn App.restore_page(mut a: App, key: u32) {
+    for j in 0..a.board.sheets.len() {
+        if a.board.sheets[j].key == key { a.board.page = j; return }
+    }
+}
+
+/// Stratify by time and prefer favorites and camera photos to screenshots.
+pub fn App.default_prints(mut a: App) {
+    a.board.prints.clear()
+    if a.board.page >= a.board.sheets.len() { return }
+    let page = a.board.page
+    let n = a.board.sheets[page].items.len()
+    if n == 0 { return }
+    let count = if n > 6 { 6 } else { n }
+    let order: [u64; 6] = [1,2,5,3,0,4]
+    for slot in order {
+        if slot >= count { continue }
+        let lo = n - (slot+1)*n/count
+        let hi = n - slot*n/count
+        let best = lo
+        let score: f32 = -100.0
+        for j in lo..hi {
+            let i = a.board.sheets[page].items[j]
+            let p = a.lib.photos[i]
+            let value = p.score
+            if p.flags & IS_SCREENSHOT != 0 { value -= 6.0 }
+            if p.flags & IS_VIDEO != 0 { value -= 1.0 }
+            if p.flags & IS_FAVORITE != 0 { value += 2.0 }
+            if p.flags & HAS_THUMB != 0 { value += 0.4 }
+            if value >= score { best = j; score = value }
+        }
+        let i = a.board.sheets[page].items[best]
+        a.board.prints.push(Print { id: i.to_u32(), slot: slot.to_u32(), x: -1.0, y: -1.0 })
+    }
+}
+
+fn App.store_prints(mut a: App, op: u32) needs { Native } {
+    if a.board.prints.is_empty() { return }
+    let page = a.board.page
+    let key = if a.board.custom && page == 0 { "pins" } else if page+1 == a.board.sheets.len() { "library" } else { "city-${a.lib.city[a.board.sheets[page].items[0]]}" }
+    Native.board_store(op, std.bytes.of_str(key), mut a.board.prints)
+}
+
+pub fn App.load_board(mut a: App, reset: bool) needs { Native } {
+    a.board.active = NONE
+    a.board.reverse = NONE
+    a.board.lift = Spring { k: 470.0 }
+    a.board.reveal = Spring { to: 1.0, k: 370.0, z: 0.94 }
+    a.plan_dirty = true
+    a.default_prints()
+    if a.board.prints.is_empty() { return }
+    a.store_prints(if reset { 2 } else { 0 })
+    let k = a.board.page
+    let _ = Native.board_page(a.board.sheets[k].key)
+    let title = a.board.sheets[k].title.clone()
+    let n = a.board.sheets[k].items.len()
+    let first = a.board.sheets[k].items[0]
+    let last = a.board.sheets[k].items[n-1]
+    let date = range_text(day_of(a.lib.photos[first].t),day_of(a.lib.photos[last].t))
+    Native.board_art(std.bytes.of_str(title), std.bytes.of_str(date), n.to_u32())
+}
+
+pub fn App.rebuild_boards(mut a: App) needs { Native } {
+    let ids: Vec<u32> = Vec.filled<u32>(6,0)
+    let n = Native.board_pins(mut ids).to_u64()
+    let pins: Vec<u64> = []
+    for j in 0..n { pins.push(ids[j].to_u64()) }
+    a.board_sheets(pins)
+    a.restore_page(Native.board_page(0))
+    a.load_board(false)
+}
+
+pub fn App.board_ticket(a: App) -> Rect {
+    let s = a.board_scale()
+    Rect { x: a.w*0.5+148.0*s, y: (a.h-38.0)*0.5+95.0*s, w: 346.0*s, h: 124.0*s }
+}
+
+pub fn App.board_action(mut a: App, id: u32) needs { Native } {
+    if id == 101 {
+        a.board.enabled = Native.board_style(if a.board.enabled { 2 } else { 1 }) == 1
+        a.palette = if a.board.enabled { magnet_palette() } else { colours(a.finish) }
+        a.go(.Strip)
+        a.board.home = true
+        if a.board.enabled { a.rebuild_boards() }
+        return
+    }
+    if id == 94 || id == 95 {
+        a.go(.Strip)
+        a.board.home = id == 94
+        a.board.group = false
+        a.plan_dirty = true
+        a.board.reveal = Spring { to: 1.0, k: 370.0, z: 0.94 }
+        return
+    }
+    if id == 99 {
+        if a.sel.count == 0 || a.sel.count > 6 { return }
+        let chosen: Vec<Print> = []
+        for i in a.lib.timeline { if a.sel.on[i] == 1 { chosen.push(Print { id: i.to_u32(), slot: 0, x: -1.0, y: -1.0 }) } }
+        Native.board_store(3, std.bytes.of_str("pins"), mut chosen)
+        a.go(.Strip)
+        a.board.home = true
+        // The selected rows are already known. Avoid looking up their IDs again.
+        let pinned: Vec<u64> = []
+        for item in chosen { pinned.push(item.id.to_u64()) }
+        a.board_sheets(pinned)
+        a.load_board(false)
+        return
+    }
+    if !a.on_board() { return }
+    let n = a.board.sheets.len()
+    if id == 100 {
+        let k = a.board.page
+        let title = a.board.sheets[k].title.clone()
+        let group: Vec<u64> = []
+        for i in a.board.sheets[k].items { group.push(i) }
+        let count = group.len()
+        a.query = ""
+        a.gather(move group, move title, "$count items")
+        a.board.group = true
+        return
+    }
+    if id == 96 { a.board.page = (a.board.page+n-1)%n; a.board.direction = -1.0 }
+    if id == 97 { a.board.page = (a.board.page+1)%n; a.board.direction = 1.0 }
+    a.load_board(id == 98)
+}
+
+pub fn App.drop_print(mut a: App, mods: u32) needs { Native } {
+    let j = a.board.active
+    if j == NONE || j >= a.board.prints.len() { return }
+    a.board.active = NONE
+    a.board.lift.to = 0.0
+    if a.moved >= 4.0 {
+        a.store_prints(1)
+        a.play(a.snd.drop, 0.38, 1.18)
+        Native.window(3)
+        return
+    }
+    let i = a.board.prints[j].id.to_u64()
+    if a.board.reverse == i && mods & 3 == 0 && !a.sel.active {
+        a.turn_print(j)
+        a.play(a.snd.tick,0.55,1.04)
+        return
+    }
+    if a.sel.active || mods & 3 != 0 { a.select_visible(i,mods & 1 != 0) }
+    else { a.jump(i) }
+}
+
+pub fn App.ticket_hit(a: App) -> bool {
+    if a.sel.active { return false }
+    let j = a.print_at(a.mx,a.my)
+    if j != NONE && (a.board.prints[j].x >= 0.0 || a.board.prints[j].id.to_u64() == a.board.reverse) { return false }
+    let r = a.board_ticket()
+    rotated_hit(Rect { x:r.x+r.w*0.03, y:r.y+r.h*0.09, w:r.w*0.94, h:r.h*0.82 },-0.21,a.mx,a.my)
+}
+
+pub fn magnet_palette() -> Palette {
+    Palette {
+        sky: Rgb { r: 0.946, g: 0.968, b: 1.0 }
+        floor: Rgb { r: 0.75, g: 0.80, b: 0.89 }
+        ink: Rgb { r: 0.061, g: 0.086, b: 0.15 }
+        accent: Rgb { r: 0.095, g: 0.29, b: 0.93 }
+        hot: Rgb { r: 0.94, g: 0.15, b: 0.27 }
+    }
+}

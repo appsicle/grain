@@ -1,0 +1,321 @@
+/// The photo library as Grain sees it: when, where, and which photos belong together.
+namespace grain
+
+pub struct City { lat: f32, lon: f32, pop: f32, name: str, state: str, country: str, low: str }
+/// A run of photos taken around one time in one city.
+@derive(Copy) pub struct Section { from: u64, n: u64, city: u64 = 0 }
+@derive(Copy) pub struct Place { cover: u64, city: u64, lat: f32, lon: f32, n: u64 }
+@derive(Copy) pub struct Rgb { r: f32 = 1.0, g: f32 = 1.0, b: f32 = 1.0 }
+
+pub struct Library {
+    photos: Vec<Asset> = []
+    cities: Vec<City> = []
+    grid: Vec<Vec<u32>> = []
+    /// City index + 1, or 0.
+    city: Vec<u64> = []
+    section_of: Vec<u64> = []
+    sections: Vec<Section> = []
+    places: Vec<Place> = []
+    tint: Vec<Rgb> = []
+    words: Vec<str> = []
+    index: Map<u64, u64> = Map.new()
+    postings: Vec<Vec<u64>> = []
+    /// Look-alike bursts for cleaning up.
+    stacks: Vec<Section> = []
+    /// 0 undecided, 1 keep, 2 toss, 3 gone.
+    mark: Vec<u8> = []
+    /// Visible timeline and its inverse. PhotoKit IDs stay stable across deletes.
+    timeline: Vec<u64> = []
+    rank_of: Vec<u64> = []
+}
+
+pub const HAS_THUMB: u32 = 1
+pub const IS_SCREENSHOT: u32 = 2
+pub const IS_FAVORITE: u32 = 4
+pub const HAS_PLACE: u32 = 8
+pub const IS_VIDEO: u32 = 32
+/// Test libraries know a colour without having the picture.
+pub const FROM_FOLDER: u32 = 128
+pub const FROM_GOOGLE: u32 = 256
+pub const HAS_COLOUR: u32 = 64
+
+@derive(Copy) pub struct Date { y: i64, m: i64, d: i64 }
+
+pub fn day_of(t: f64) -> i64 { (t / 86400.0).floor().to_i64() }
+
+/// Days since 1970 to a calendar date (Howard Hinnant's `civil_from_days`).
+pub fn date_of(day: i64) -> Date {
+    let z = day + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    Date { y: yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, d: doy - (153 * mp + 2) / 5 + 1 }
+}
+
+pub fn month_name(m: i64) -> str {
+    match m { 1 => "January", 2 => "February", 3 => "March", 4 => "April", 5 => "May", 6 => "June", 7 => "July", 8 => "August", 9 => "September", 10 => "October", 11 => "November", _ => "December" }
+}
+
+pub fn date_text(day: i64) -> str { let d = date_of(day); let m = month_name(d.m); "${m[0..3]} ${d.d}, ${d.y}" }
+
+pub fn range_text(a: i64, b: i64) -> str {
+    let p = date_of(a)
+    let q = date_of(b)
+    let pm = month_name(p.m)
+    let qm = month_name(q.m)
+    if a == b { return "$pm ${p.d}, ${p.y}" }
+    if p.y == q.y && p.m == q.m { return "$pm ${p.d} to ${q.d}, ${p.y}" }
+    if p.y == q.y { return "${pm[0..3]} ${p.d} to ${qm[0..3]} ${q.d}, ${p.y}" }
+    "${pm[0..3]} ${p.y} to ${qm[0..3]} ${q.y}"
+}
+
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { let c = s.byte(i); out.push_byte(if c >= 65 && c <= 90 { c + 32 } else { c }) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn Library.load_cities(mut l: Library, text: str) {
+    l.grid = []
+    for _ in 0..64800u64 { l.grid.push([]) }
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f.len() < 6 { continue }
+        let lat = std.num.parse_f32(f[0]) ?? 0.0
+        let lon = std.num.parse_f32(f[1]) ?? 0.0
+        let pop = std.num.parse_f32(f[2]) ?? 0.0
+        let low = lower("${f[3]} ${f[4]} ${f[5]}")
+        l.grid[cell(lat, lon)].push(l.cities.len().to_u32())
+        l.cities.push(City { lat, lon, pop, name: f[3].clone(), state: f[4].clone(), country: f[5].clone(), low })
+    }
+}
+
+fn cell(lat: f32, lon: f32) -> u64 {
+    let y = std.f32.clamp((lat + 90.0).floor(), 0.0, 179.0).to_u64()
+    let x = std.f32.clamp((lon + 180.0).floor(), 0.0, 359.0).to_u64()
+    y * 360 + x
+}
+
+/// The city a person would name: big ones win over the suburb you were standing in.
+pub fn Library.city_at(l: Library, lat: f32, lon: f32) -> u64 {
+    let best: u64 = 0
+    let score: f32 = -1000.0
+    let shrink = (lat * 0.0174533).cos()
+    for dy in 0..3u64 {
+        for dx in 0..3u64 {
+            let la = lat + dy.to_f32() - 1.0
+            let lo = lon + dx.to_f32() - 1.0
+            if la < -90.0 || la > 90.0 || lo < -180.0 || lo > 180.0 { continue }
+            for c in l.grid[cell(la, lo)] {
+                let k = c.to_u64()
+                let y = (l.cities[k].lat - lat) * 111.0
+                let x = (l.cities[k].lon - lon) * 111.0 * shrink
+                let km = (x * x + y * y).sqrt()
+                if km > 70.0 { continue }
+                let s = (l.cities[k].pop + 1.0).ln() - km / 9.0
+                if s > score { score = s; best = k + 1 }
+            }
+        }
+    }
+    best
+}
+
+/// Groups photos into sections and places. Call after the list changes.
+pub fn Library.arrange(mut l: Library) {
+    let n = l.photos.len()
+    l.city = []
+    l.mark = []
+    for i in 0..n {
+        let p = l.photos[i]
+        let c = if p.flags & HAS_PLACE != 0 { l.city_at(p.lat, p.lon) } else { 0 }
+        l.city.push(c)
+        l.mark.push(0)
+    }
+    l.refresh_live()
+    l.sections = []
+    l.section_of = []
+    for i in 0..n {
+        let c = l.city[i]
+        let k = l.sections.len()
+        let fresh = if k == 0 { true } else {
+            let gap = l.photos[i].t - l.photos[i - 1].t
+            let was = l.sections[k - 1].city
+            gap > 172800.0 || (c > 0 && was > 0 && c != was)
+        }
+        if fresh { l.sections.push(Section { from: i, n: 0, city: c }) }
+        let q = l.sections.len() - 1
+        l.sections[q].n += 1
+        if l.sections[q].city == 0 { l.sections[q].city = c }
+        l.section_of.push(q)
+    }
+    l.colour()
+    l.reindex()
+}
+
+/// Refresh the filmstrip and city covers together after a confirmed change.
+pub fn Library.refresh_live(mut l: Library) {
+    l.places = []
+    l.timeline.clear()
+    l.rank_of.clear()
+    let slot: Map<u64, u64> = Map.new()
+    for i in 0..l.photos.len() {
+        l.rank_of.push(l.timeline.len())
+        if l.mark[i] == 3 { continue }
+        l.timeline.push(i)
+        let p = l.photos[i]
+        let c = l.city[i]
+        if c > 0 {
+            let k = slot.lookup(c) ?? std.u64.MAX
+            if k == std.u64.MAX {
+                slot.insert(c, l.places.len())
+                l.places.push(Place { cover: i, city: c - 1, lat: l.cities[c - 1].lat, lon: l.cities[c - 1].lon, n: 1 })
+            } else {
+                l.places[k].n += 1
+                let current = l.photos[l.places[k].cover]
+                if p.flags & IS_FAVORITE != 0 || (current.flags & IS_FAVORITE == 0 && p.score > current.score) { l.places[k].cover = i }
+            }
+        }
+    }
+    l.places.sort_by({ (a: Place, b: Place) -> Ordering => b.n.cmp(a.n) })
+}
+
+/// Bursts: taken within four seconds of each other and nearly the same picture.
+pub fn Library.find_stacks(mut l: Library) {
+    l.stacks = []
+    let i: u64 = 0
+    let n = l.photos.len()
+    while i < n {
+        let j = i + 1
+        while j < n && (l.photos[j].flags | l.photos[j - 1].flags) & IS_VIDEO == 0 && l.photos[j].t - l.photos[j - 1].t <= 4.0 && l.photos[j].flags & HAS_THUMB != 0 && l.photos[j - 1].flags & HAS_THUMB != 0 && (l.photos[j].hash ^ l.photos[j - 1].hash).popcount() <= 18 { j += 1 }
+        let open = false
+        let live: u64 = 0
+        for k in i..j {
+            if l.mark[k] == 0 { open = true }
+            if l.mark[k] != 3 { live += 1 }
+        }
+        if live >= 2 && open { l.stacks.push(Section { from: i, n: j - i }) }
+        i = j
+    }
+    l.stacks.sort_by({ (a: Section, b: Section) -> Ordering => b.n.cmp(a.n) })
+}
+
+/// The photo's own average colour, shown only until its picture arrives.
+pub fn Library.colour(mut l: Library) {
+    l.tint = []
+    for p in l.photos {
+        let known = p.flags & (HAS_THUMB | HAS_COLOUR) != 0
+        l.tint.push(if known { Rgb { r: ((p.rgb >> 16) & 255).to_f32() / 255.0, g: ((p.rgb >> 8) & 255).to_f32() / 255.0, b: (p.rgb & 255).to_f32() / 255.0 } } else { Rgb { r: 0.74, g: 0.77, b: 0.93 } })
+    }
+}
+
+/// Postings are in time order, once per photo per prefix. Index the first
+/// three bytes, then check the full word only in those candidates.
+fn prefix(w: str) -> u64 {
+    let key: u64 = 0
+    for j in 0..3u64 { if j >= w.len() { break }; key = key * 257 + w.byte(j).to_u64() + 1 }
+    key
+}
+
+fn Library.add_terms(mut l: Library, text: str, i: u64, minimum: u64) {
+    let pos: u64 = 0
+    while pos < text.len() {
+        if text.byte(pos) == 32 { pos += 1; continue }
+        let key: u64 = 0
+        for j in 0..3u64 {
+            if pos + j >= text.len() || text.byte(pos + j) == 32 { break }
+            key = key * 257 + text.byte(pos + j).to_u64() + 1
+            if j + 1 < minimum { continue }
+            let k = l.index.lookup(key) ?? NONE
+            if k == NONE { k = l.postings.len(); l.index.insert(key, k); l.postings.push([]) }
+            let n = l.postings[k].len()
+            if n == 0 || l.postings[k][n-1] != i { l.postings[k].push(i) }
+        }
+        while pos < text.len() && text.byte(pos) != 32 { pos += 1 }
+    }
+}
+
+pub fn Library.reindex(mut l: Library) {
+    l.index = Map.new()
+    l.postings.clear()
+    let months: [str; 12] = ["january","february","march","april","may","june","july","august","september","october","november","december"]
+    let year: i64 = -1
+    let text = ""
+    for i in 0..l.photos.len() {
+        let p = l.photos[i]
+        let d = date_of(day_of(p.t))
+        if year != d.y { year = d.y; text = "$year" }
+        l.add_terms(text, i, 3)
+        l.add_terms(months[d.m.to_u64()-1], i, 3)
+        if p.flags & FROM_GOOGLE != 0 { l.add_terms("google",i,3) }
+        else if p.flags & FROM_FOLDER != 0 { l.add_terms("local",i,3) }
+        else { l.add_terms("apple icloud",i,3) }
+        if p.flags & IS_VIDEO != 0 { l.add_terms("videos movies", i, 3) }
+        if p.flags & IS_SCREENSHOT != 0 { l.add_terms("screenshots", i, 3) }
+        if p.flags & IS_FAVORITE != 0 { l.add_terms("favorites", i, 3) }
+        let c = l.city[i]
+        if c > 0 { let name = l.cities[c-1].low.clone(); l.add_terms(name, i, 1) }
+        if i < l.words.len() && !l.words[i].is_empty() { let tags = l.words[i].clone(); l.add_terms(tags, i, 1) }
+    }
+}
+
+/// Every word must match the photo's place, date or what is in it.
+pub fn Library.search(l: Library, query: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let words = query_words(query)
+    if words.is_empty() { return out }
+    let rare = NONE
+    for w in words {
+        let k = l.index.lookup(prefix(w)) ?? NONE
+        if k == NONE { return out }
+        if rare == NONE || l.postings[k].len() < l.postings[rare].len() { rare = k }
+    }
+    let fast = words.len() == 1 && words[0].len() < 3
+    let date_only = words.len() == 1 && date_filter(words[0])
+    let months: [str; 12] = ["january","february","march","april","may","june","july","august","september","october","november","december"]
+    for i in l.postings[rare] {
+        if l.mark[i] == 3 { continue }
+        if fast { out.push(i); continue }
+        let p = l.photos[i]
+        let d = date_of(day_of(p.t))
+        if date_only {
+            if year_is(d.y, words[0]) || months[d.m.to_u64() - 1].starts_with(words[0]) { out.push(i) }
+            continue
+        }
+        let all = true
+        for w in words {
+            if !all { break }
+            let c = l.city[i]
+            if w == "google" { all = p.flags & FROM_GOOGLE != 0; continue }
+            if w == "local" { all = p.flags & FROM_FOLDER != 0 && p.flags & FROM_GOOGLE == 0; continue }
+            if w == "apple" || w == "icloud" { all = p.flags & FROM_FOLDER == 0; continue }
+            if w == "videos" || w == "video" || w == "movies" || w == "movie" { all = p.flags & IS_VIDEO != 0; continue }
+            if w == "screenshots" || w == "screenshot" { all = p.flags & IS_SCREENSHOT != 0; continue }
+            if w == "favorites" || w == "favorite" { all = p.flags & IS_FAVORITE != 0; continue }
+            let ok = (w.len() >= 3 && p.flags & IS_VIDEO != 0 && ("videos".starts_with(w) || "movies".starts_with(w))) || (c > 0 && starts_word(l.cities[c - 1].low, w)) || year_is(d.y, w) || (w.len() >= 3 && months[d.m.to_u64() - 1].starts_with(w)) || (w.len() >= 5 && p.flags & IS_SCREENSHOT != 0 && "screenshots".starts_with(w)) || (w.len() >= 4 && p.flags & IS_FAVORITE != 0 && "favorites".starts_with(w)) || (i < l.words.len() && starts_word(l.words[i], w))
+            all = ok
+        }
+        if all { out.push(i) }
+    }
+    out
+}
+
+fn year_is(y: i64, w: str) -> bool { w.len() == 4 && (std.num.parse_i64(w) ?? 0) == y }
+
+/// Whether some word in `text` starts with `w` ("cat" finds "cats", not "location").
+pub fn starts_word(text: str, w: str) -> bool {
+    let n = text.len()
+    let m = w.len()
+    if m == 0 || m > n { return false }
+    let i: u64 = 0
+    while i + m <= n {
+        let j: u64 = 0
+        while j < m && text.byte(i + j) == w.byte(j) { j += 1 }
+        if j == m { return true }
+        while i < n && text.byte(i) != 32 { i += 1 }
+        i += 1
+    }
+    false
+}

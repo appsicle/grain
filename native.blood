@@ -1,0 +1,81 @@
+/// The narrow door to macOS (`native/bridge.m`). Layouts match `native/bridge.h` byte for byte.
+namespace grain
+
+/// One thing to paint. `kind` low byte picks the shape, the rest its texture or flags.
+@repr(C) @derive(Copy)
+pub struct Inst {
+    x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0
+    u0: f32 = 0.0, v0: f32 = 0.0, u1: f32 = 1.0, v1: f32 = 1.0
+    r: f32 = 1.0, g: f32 = 1.0, b: f32 = 1.0, a: f32 = 1.0
+    radius: f32 = 0.0, mix: f32 = 0.0, fx: f32 = 0.0, kind: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Event { kind: u32 = 0, mods: u32 = 0, a: u32 = 0, b: u32 = 0, x: f32 = 0.0, y: f32 = 0.0, dx: f32 = 0.0, dy: f32 = 0.0 }
+
+@repr(C) @derive(Copy)
+pub struct Frame { w: f32 = 0.0, h: f32 = 0.0, scale: f32 = 2.0, dt: f32 = 0.0, time: f64 = 0.0, focused: u32 = 0, frames: u32 = 0, cpu_ms: f32 = 0.0, gpu_ms: f32 = 0.0 }
+
+/// One photo. `t` is local seconds since 1970, `hash` a look-alike fingerprint.
+@repr(C) @derive(Copy)
+pub struct Asset { t: f64 = 0.0, hash: u64 = 0, lat: f32 = 0.0, lon: f32 = 0.0, w: u32 = 1, h: u32 = 1, flags: u32 = 0, rgb: u32 = 0, score: f32 = 0.0, pad: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct TextBox { u0: f32 = 0.0, v0: f32 = 0.0, u1: f32 = 0.0, v1: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+pub extern service Native {
+    fn board_pins(mut ids: [u32]) -> u32 = "gr_board_pins"
+    fn board_store(op: u32, key: [u8], mut prints: [Print]) = "gr_board_store"
+    fn board_art(name: [u8], date: [u8], count: u32) = "gr_board_art"
+    fn board_page(key: u32) -> u32 = "gr_board_page"
+    fn board_style(op: u32) -> u32 = "gr_board_style"
+    fn trace(action: [u8]) = "gr_trace"
+    fn fail(action: [u8]) = "gr_fail"
+    fn handled() = "gr_handled"
+    fn finish() = "gr_finish"
+    fn open(w: f32, h: f32) -> u32 = "gr_open"
+    fn finishes() -> u32 = "gr_finishes"
+    fn theme(i: u32) -> u32 = "gr_theme"
+    fn rank(ranges: [u32]) = "gr_rank"
+    fn best(first: u32, marks: [u8]) -> u32 = "gr_best"
+    fn prefer(first: u32, keep: u32, over: u32) = "gr_prefer"
+    fn poll(animate: u32, mut ev: [Event], mut f: Frame) -> u32 = "gr_poll"
+    fn draw(list: [Inst], selection: [u8], selecting: u32) = "gr_draw"
+    fn loupe(x: f32, y: f32, r: f32) = "gr_loupe"
+    fn shot(path: [u8]) = "gr_shot"
+    fn window(op: u32) = "gr_window"
+    fn text(s: [u8], size: f32, weight: f32, mut out: TextBox) = "gr_text"
+    fn sound_load(name: [u8]) -> u32 = "gr_sound_load"
+    fn sound(id: u32, gain: f32, rate: f32, pan: f32) = "gr_sound"
+    fn volume(v: f32) = "gr_volume"
+    fn lib_start() = "gr_lib_start"
+    fn lib_state() -> u32 = "gr_lib_state"
+    fn lib_count() -> u32 = "gr_lib_count"
+    fn lib_read(mut out: [Asset]) -> u32 = "gr_lib_read"
+    fn swap_sources() -> u32 = "gr_swap_sources"
+    fn settings() = "gr_settings"
+    fn mid(i: u32, slot: u32) = "gr_mid"
+    fn viewport(w: u32, h: u32) = "gr_viewport"
+    fn prefetch(ids: [u32]) = "gr_prefetch"
+    fn detail(i: u32) = "gr_detail"
+    fn nearby(prev: u32, next: u32) = "gr_nearby"
+    fn clear_media() = "gr_clear_media"
+    fn quick(i: u32, place: u32) -> u32 = "gr_quick"
+    fn scan_log(count: u32, phase: u32) = "gr_scan_log"
+    fn big(i: u32, place: u32) -> u32 = "gr_big"
+    fn search_ready() -> u32 = "gr_search_ready"
+    fn search_term(term: [u8], field: u32, mut mask: [u8]) -> u32 = "gr_search_term"
+    fn today() -> i64 = "gr_today"
+    fn tags_start() = "gr_tags_start"
+    fn tags(i: u32, mut out: [u8]) -> u32 = "gr_tags"
+    fn bulk(op: u32, list: [u32]) = "gr_bulk"
+    fn cancel_export() = "gr_cancel_export"
+    fn albums() = "gr_albums"
+    fn album(mut items: [u32], mut name: [u8]) -> u32 = "gr_album"
+    fn play_movie(i: u32) = "gr_play_movie"
+    fn movie_rect(x: f32, y: f32, w: f32, h: f32) = "gr_movie_rect"
+    fn stop_movie() = "gr_stop_movie"
+    fn delete(list: [u32]) = "gr_delete"
+    fn path(which: u32, mut out: [u8]) -> u32 = "gr_path"
+    fn env(name: [u8], mut out: [u8]) -> u32 = "gr_env"
+}

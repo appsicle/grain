@@ -1,0 +1,477 @@
+namespace grain
+
+test "days become calendar dates" {
+    let d = date_of(20417)
+    assert d.y == 2025 && d.m == 11 && d.d == 25
+    let e = date_of(0)
+    assert e.y == 1970 && e.m == 1 && e.d == 1
+    let leap = date_of(19782)
+    assert leap.y == 2024 && leap.m == 2 && leap.d == 29
+}
+
+test "search matches the start of words only" {
+    assert starts_word("night skyline singapore", "sky")
+    assert starts_word("night skyline singapore", "night")
+    assert !starts_word("location", "cat")
+    assert !starts_word("a", "abc")
+}
+
+fn shelf() -> Library {
+    let l = Library {}
+    l.load_cities("1.29\t103.85\t5600000\tSingapore\t\tSingapore\n40.71\t-74.0\t8800000\tNew York\tNew York\tUnited States\n40.73\t-73.95\t30000\tLong Island City\tNew York\tUnited States")
+    for i in 0..6u64 { l.photos.push(Asset { t: 1764000000.0 + i.to_f64(), lat: 1.3, lon: 103.86, flags: HAS_PLACE | HAS_THUMB, hash: 7, score: i.to_f32() }) }
+    l.photos.push(Asset { t: 1774000000.0, lat: 40.73, lon: -73.95, flags: HAS_PLACE | HAS_THUMB, hash: std.u64.MAX })
+    l.arrange()
+    l
+}
+
+test "a big city wins over the suburb, and trips become sections" {
+    let l = shelf()
+    assert l.sections.len() == 2
+    assert l.cities[l.city[6] - 1].name == "New York"
+    assert l.places[0].n == 6
+    assert l.search("singapore 2025").len() == 6
+    assert l.search("in new york").len() == 1
+    assert l.search("sushi").len() == 0
+}
+
+test "a burst is one stack until every shot has been reviewed" {
+    let l = shelf()
+    l.find_stacks()
+    assert l.stacks.len() == 1
+    assert l.stacks[0].n == 6
+    for i in 0..6u64 { l.mark[i] = 1 }
+    l.find_stacks()
+    assert l.stacks.is_empty()
+}
+
+test "a word can be found in many fields but each picture is returned only once" {
+    let l = shelf()
+    l.words = Vec.filled<str>(7, "")
+    l.words[0] = "singapore sunset sunset dog"
+    l.words[1] = "singapore sushi"
+    l.reindex()
+    assert l.search("si").len() == 6
+    assert l.search("s").len() == 7 // Singapore and United States
+    assert l.search("in singapore with my do").len() == 1
+    assert l.search("sUs NOV").len() == 1
+    assert l.search("202").len() == 0
+    assert l.search("2025").len() == 6
+    assert l.search("november").len() == 6
+    l.mark[0] = 3
+    assert l.search("sun").is_empty()
+    assert l.search("si").len() == 5
+}
+
+test "a section can be jumped to without going home" {
+    let a = App {}
+    a.lib = shelf()
+    a.layout()
+    a.shown = [0u64, 2u64, 3u64, 5u64]
+    assert a.position(2) == 1
+    assert a.position(1) == NONE
+    assert a.position(6) == NONE
+    assert a.position(0) == 0
+    assert a.position(5) == 3
+    let count: u64 = 0
+    for run in a.runs {
+        assert run.from == count
+        assert a.lower_col(run.col) == count
+        for i in 0..run.n { assert a.row[run.from + i] == i.to_f32() }
+        count += run.n
+    }
+    assert count == a.lib.photos.len()
+}
+
+test "selection ranges stay within the visible group" {
+    let a = App {}
+    a.lib = shelf()
+    a.sel.on = Vec.filled<u8>(7, 0)
+    a.out.to = 1.0
+    a.shown = [0u64, 2u64, 5u64, 6u64]
+    a.lit = [1u8, 0u8, 1u8, 0u8, 0u8, 1u8, 1u8]
+    a.select_item(0, false)
+    a.select_item(5, true)
+    assert a.sel.count == 3 && a.sel.on[1] == 0 && a.sel.on[2] == 1
+    a.select_item(5, false)
+    assert a.sel.count == 2
+    a.lib.mark[6] = 3
+    a.select_all()
+    assert a.sel.count == 3
+    a.deselect()
+    assert a.sel.count == 0 && !a.sel.active
+}
+
+test "videos are searchable but never grouped for photo cleanup" {
+    let l = shelf()
+    l.photos[2].flags |= IS_VIDEO
+    l.photos[3].flags |= IS_VIDEO
+    l.photos[3].flags |= IS_FAVORITE
+    l.reindex()
+    l.find_stacks()
+    assert l.search("videos").len() == 2
+    assert l.search("videos singapore favorites").len() == 1
+    assert l.stacks.len() == 2
+    assert l.stacks[0].n == 2 && l.stacks[1].n == 2
+    assert duration_text(74) == "1:14"
+}
+
+test "removing from an album leaves the original available" {
+    let a = App {}
+    a.lib = shelf()
+    a.sel.on = Vec.filled<u8>(7, 0)
+    a.shown = [0u64, 1u64, 2u64, 5u64]
+    a.out.to = 1.0
+    a.album = true
+    a.sel.pending = [1u32, 5u32]
+    let kept = a.apply_selection(6)
+    assert kept.len() == 2 && kept[1] == 2
+    assert a.lib.mark[1] == 0 && a.lib.mark[5] == 0
+    assert a.lib.search("singapore").len() == 6
+    assert a.lib.places[0].n == 6
+    let _ = a.apply_selection(2)
+    a.lib.reindex()
+    assert a.lib.search("favorites").len() == 2
+    let _ = a.apply_selection(3)
+    a.lib.reindex()
+    assert a.lib.search("favorites").is_empty()
+}
+
+test "confirmed deletes leave no selectable copies, city covers or single-shot bursts" {
+    let a = App {}
+    a.lib = shelf()
+    a.sel.on = Vec.filled<u8>(7, 0)
+    a.sel.active = true
+    a.sel.pending = [1u32, 2u32, 3u32, 4u32, 5u32, 6u32]
+    let _ = a.apply_selection(5)
+    a.deselect()
+    a.select_all()
+    assert a.sel.count == 1 && a.sel.on[5] == 2
+    assert a.lib.search("singapore").len() == 1
+    assert a.lib.places.len() == 1 && a.lib.places[0].cover == 0
+    a.lib.find_stacks()
+    assert a.lib.stacks.is_empty()
+}
+
+test "pinching preserves an off-centre place across the date line" {
+    let a = App {}
+    a.w = 1280.0
+    a.h = 860.0
+    a.rise.x = 1.0
+    a.spin = 3.1
+    let before = a.earth_at(713.0, 320.0)
+    a.zoom_earth(5.0, 713.0, 320.0)
+    let after = a.earth_at(713.0, 320.0)
+    assert (after.0 - before.0).abs() < 0.0001
+    assert (after.1 - before.1).abs() < 0.0001
+    let pin = a.on_ball(before.0 * 57.29578, before.1 * 57.29578, 1.0)
+    assert (pin.0 - 713.0).abs() < 0.01 && (pin.1 - 320.0).abs() < 0.01
+    a.zoom_earth(0.1, 713.0, 320.0)
+    assert a.earth_scale == 1.0 && (a.spin - 3.1).abs() < 0.0001
+}
+
+test "panning coasts in both directions and zoom stops the fling" {
+    let a = App {}
+    a.w = 1280.0
+    a.h = 860.0
+    a.rise.x = 1.0
+    a.dt = 0.01
+    a.pan_earth(22.0, 11.0, true)
+    let lon = a.spin
+    let lat = a.lean
+    a.coast_earth(0.016)
+    assert a.spin < lon && a.lean > lat
+    a.zoom_earth(20.0, 640.0, 400.0)
+    assert a.earth_scale == 12.0 && a.lean_v == 0.0 && a.spin_v == 0.0
+    a.pan_earth(0.0, 40000.0, false)
+    assert a.lean < 1.571
+}
+
+test "a two-item group gives a starting point, not a boundary" {
+    let a = App {}
+    a.lib = shelf()
+    a.out.to = 1.0
+    a.shown = [1u64, 2u64]
+    assert a.adjacent(NONE, 1) == 1 && a.adjacent(NONE, -1) == 2
+    a.grid_focus = 2
+    assert a.adjacent(NONE, 1) == 2 && a.rail_center() == 2
+    a.photo = 2
+    for lap in 0..3u64 {
+        for k in 0..7u64 {
+            a.photo = a.adjacent(a.photo, 1)
+            assert a.photo == (k + 3) % 7 && a.rail_center() == a.photo
+        }
+    }
+    assert a.adjacent(0, -1) == 6 && a.adjacent(6, 1) == 0
+    assert a.adjacent(0, -16) == 5 && a.adjacent(5, 16) == 0
+}
+
+test "sparse album membership and bulk selection never set the viewer order" {
+    let a = App {}
+    a.lib = shelf()
+    a.out.to = 1.0
+    a.album = true
+    a.shown = [0u64, 3u64, 5u64]
+    a.lit = [1u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8]
+    a.sel.on = Vec.filled<u8>(7, 0)
+    a.select_all()
+    assert a.adjacent(0, 1) == 1 && a.adjacent(5, -1) == 4
+    assert a.adjacent(3, -1) == 2 && a.adjacent(3, 1) == 4
+    assert a.sel.count == 3 && a.sel.on[1] == 0 && a.sel.on[5] == 1
+}
+
+test "deleted photos leave no holes, even at the wrap point" {
+    let a = App {}
+    a.lib = shelf()
+    a.sel.on = Vec.filled<u8>(7, 0)
+    a.sel.pending = [0u32, 2u32, 6u32]
+    let _ = a.apply_selection(5)
+    assert a.adjacent(NONE, 1) == 1 && a.adjacent(NONE, -1) == 5
+    assert a.adjacent(1, 1) == 3 && a.adjacent(3, -1) == 1
+    assert a.adjacent(1, -1) == 5 && a.adjacent(5, 1) == 1
+    assert a.adjacent(3, -7) == 4 && a.adjacent(4, 7) == 3
+    a.sel.pending = [1u32, 3u32, 5u32]
+    let _ = a.apply_selection(5)
+    assert a.adjacent(4, 1) == 4 && a.adjacent(4, -1) == 4
+    a.sel.pending = [4u32]
+    let _ = a.apply_selection(5)
+    assert a.adjacent(NONE, 1) == NONE && a.adjacent(4, -1) == NONE
+}
+
+test "display preloads start at both ends and follow grid, cursor and hold direction" {
+    let a = App {}
+    a.lib = shelf()
+    let initial = a.photo_candidates(PhotoPlan {})
+    assert initial.len() == 4 && initial[0] == 0 && initial[1] == 6
+    a.shown = [1u64, 3u64, 4u64, 6u64]
+    let visible = a.photo_candidates(PhotoPlan { grid: true, first: 2, target: 1 })
+    assert visible.len() == 3 && visible[0] == 1 && visible[1] == 4 && visible[2] == 6
+    let next = a.photo_candidates(PhotoPlan { viewer: true, focus: 6, direction: 1 })
+    let prev = a.photo_candidates(PhotoPlan { viewer: true, focus: 6, direction: -1 })
+    assert next[0] == 1 && prev[0] == 4
+}
+
+test "the photo queue excludes clips, deletions and duplicate tiles" {
+    let a = App {}
+    a.lib = shelf()
+    a.lib.photos[3].flags |= IS_VIDEO
+    a.lib.mark[2] = 3
+    a.lib.refresh_live()
+    a.shown = [1u64, 2u64, 3u64, 4u64]
+    let ids = a.photo_candidates(PhotoPlan { grid: true, target: 4 })
+    assert ids.len() == 2 && ids[0] == 4 && ids[1] == 1
+    let none = a.photo_candidates(PhotoPlan { mode: .Clean })
+    assert none.is_empty()
+}
+
+fn board_fixture() -> App {
+    let a = App {}
+    a.lib = shelf()
+    a.sel.on = Vec.filled<u8>(a.lib.photos.len(),0)
+    a.board.enabled = true
+    a.board_sheets([])
+    a.default_prints()
+    a
+}
+
+test "Magnet shows six different live photos with the newest in the middle" {
+    let a = board_fixture()
+    assert a.on_board() && a.board.sheets.len() == 2
+    assert a.board.sheets[0].title == "Singapore"
+    assert a.board.prints.len() == 6
+    let found: Vec<u8> = Vec.filled<u8>(6,0)
+    for p in a.board.prints { found[p.id.to_u64()] += 1 }
+    for n in found { assert n == 1 }
+    let j = a.print_at(640.0,410.0)
+    assert a.board.prints[j].id == 5
+    assert a.adjacent(NONE,1) == 5
+    assert a.adjacent(5,1) == 6 && a.adjacent(6,1) == 0
+    let plan = a.photo_candidates(PhotoPlan {})
+    assert plan.len() == 6
+}
+
+test "A click leaves the stack alone and a drag follows the grip through a resize" {
+    let a = board_fixture()
+    a.mx = 640.0
+    a.my = 410.0
+    let j = a.print_at(a.mx,a.my)
+    let p = a.board.prints[j]
+    let before = a.paper_rect(p)
+    a.pick_print(j)
+    a.moved = 2.0
+    a.drag_print()
+    assert a.board.prints[j].x < 0.0 && a.board.active == j
+    a.mx += 180.0
+    a.my += 15.0
+    a.moved = 195.0
+    a.drag_print()
+    assert a.board.active == 5
+    let front = a.board.prints[5]
+    assert front.id == p.id && a.print_at(a.mx,a.my) == 5
+    assert (a.home_rect(front.id.to_u64()).cx() - before.cx() - 180.0).abs() < 0.01
+    a.w = 860.0
+    a.h = 600.0
+    let resized = a.paper_rect(front)
+    assert (resized.cx()/a.w-front.x).abs() < 0.001
+    a.mx = 2000.0
+    a.my = -2000.0
+    a.drag_print()
+    let r = a.paper_rect(a.board.prints[5])
+    assert r.x + r.w <= a.w && r.y >= 49.99
+    assert !rotated_hit(r,print_angle(front.slot),r.x,r.y)
+}
+
+test "Board selection excludes hidden library items and deleted shots" {
+    let a = board_fixture()
+    a.select_all()
+    assert a.sel.count == 6 && a.sel.on[6] == 0
+    a.deselect()
+    // The lens is still animating closed when Command-A runs.
+    a.photo = 5
+    a.select_all()
+    a.photo = NONE
+    assert a.sel.count == 6 && a.sel.on[6] == 0
+    a.deselect()
+    a.mark_deleted(2)
+    a.lib.refresh_live()
+    a.board_sheets([0,2,3,6,99])
+    a.default_prints()
+    assert a.board.custom && a.board.prints.len() == 3
+    a.select_item(0,false)
+    a.select_item(6,true)
+    assert a.sel.count == 3 && a.sel.on[2] == 2 && a.sel.on[4] == 0
+    a.restore_page(2)
+    assert a.board.sheets[a.board.page].title == "Library"
+    a.default_prints()
+    for p in a.board.prints { assert p.id != 2 }
+}
+
+test "A print covers the ticket after being moved above it" {
+    let a = board_fixture()
+    a.mx = a.board_ticket().cx()
+    a.my = a.board_ticket().cy()
+    assert a.ticket_hit()
+    a.board.prints[5].x = a.mx/a.w
+    a.board.prints[5].y = a.my/a.h
+    assert !a.ticket_hit() && a.print_at(a.mx,a.my) == 5
+}
+
+test "Empty and one-photo libraries work without a city" {
+    let a = App {}
+    a.board.enabled = true
+    a.board_sheets([])
+    a.default_prints()
+    assert !a.on_board() && a.print_at(0.0,0.0) == NONE
+    a.lib.photos.push(Asset {})
+    a.lib.arrange()
+    a.board_sheets([])
+    a.default_prints()
+    assert a.on_board() && a.board.sheets.len() == 1 && a.board.prints.len() == 1
+}
+
+test "The back of a print stays with the photo, even after dragging" {
+    let a = board_fixture()
+    a.mx = 640.0
+    a.my = 410.0
+    let j = a.print_at(a.mx,a.my)
+    let id = a.board.prints[j].id.to_u64()
+    a.turn_print(j)
+    assert a.board.reverse == id && a.board.flip.to == 1.0
+    a.pick_print(j)
+    a.mx += 148.0
+    a.moved = 148.0
+    a.drag_print()
+    let top = a.print_at(a.mx,a.my)
+    assert a.board.reverse == id && a.board.prints[top].id.to_u64() == id
+    a.turn_print(top)
+    assert a.board.flip.to == 0.0
+    a.board_sheets([0,0,1,1,2,3,4,5,6])
+    assert a.board.sheets[0].items.len() == 6
+}
+
+test "search intersects people and text in filmstrip order and skips removed items" {
+    let l = shelf()
+    l.mark[1] = 3
+    let names: Vec<u8> = [1u8,1u8,0u8,1u8,1u8,0u8,0u8]
+    let text: Vec<u8> = [0u8,1u8,1u8,1u8,1u8,1u8,1u8]
+    let empty: Vec<u64> = []
+    let people = l.intersect(names,empty,true)
+    assert people.len() == 3 && people[0] == 0
+    let both = l.intersect(text,people,false)
+    assert both.len() == 2 && both[0] == 3 && both[1] == 4
+    assert search_scope("person:zoë").0 == 1
+    assert search_scope("text:admission").1 == "admission"
+    assert query_words("photos of me with Sam in New York").len() == 4
+}
+
+test "relative dates roll across years, months, weeks and winter" {
+    assert in_period(20453,20454,"month",true)
+    assert in_period(20453,20454,"year",true)
+    assert in_period(20453,20454,"yesterday",false)
+    assert in_period(20454,20458,"week",true)
+    assert !in_period(20458,20458,"week",true)
+    assert in_period(20453,20486,"winter",false)
+    assert !in_period(20453,20486,"winter",true)
+    assert in_period(20453,20513,"winter",true)
+    assert in_period(20288,20653,"summer",true)
+    assert in_period(20696,20697,"summer",true)
+    assert !in_period(20697,20814,"summer",true)
+}
+
+test "a calendar or screenshot filter ignores dates and labels in a document" {
+    let l = shelf()
+    l.words = Vec.filled<str>(7, "")
+    l.words[6] = "2025 nov screenshot"
+    l.photos[0].flags |= IS_SCREENSHOT
+    l.reindex()
+    assert l.search("2025").len() == 6
+    assert l.search("nov").len() == 6
+    assert l.search("screenshot").len() == 1
+}
+
+test "search suggestions fit above year labels at every library size" {
+    let a = App { state: 2, typing: true }
+    a.lib = shelf()
+    let widths: Vec<f32> = [62.0,39.0,54.0,74.0,46.0,37.0,52.0,33.0,27.0,88.0]
+    let sizes: Vec<f32> = [860.0,1040.0,1280.0,1440.0]
+    for width in sizes {
+        a.w = width
+        for y in 122..160u64 {
+            a.cam.y = y.to_f32()
+            let buttons = a.suggestion_buttons(widths)
+            assert buttons.len() == widths.len()
+            let right = a.win().x
+            for button in buttons {
+                assert button.x >= right + 7.9 && button.x + button.w <= a.w - a.win().x
+                assert button.y >= a.slot().y + a.slot().h + 5.0
+                assert button.y + button.h + 2.0 + 4.0 <= a.cam.y - 14.0 - 9.0
+                right = button.x + button.w
+            }
+            assert a.cam.y - 14.0 >= a.year_clearance()
+        }
+    }
+    a.w = 860.0
+    let long_names: Vec<f32> = [244.0,233.0,224.0,221.0]
+    let buttons = a.suggestion_buttons(long_names)
+    assert buttons.len() == 3
+    assert buttons[2].x + buttons[2].w < a.w - a.win().x
+    a.cam.y = 110.0
+    assert a.cam.y - 14.0 < a.year_clearance()
+    a.query = "me"
+    assert !a.show_suggestions()
+}
+
+test "sources share one timeline and combine with dates, places and videos" {
+    let l = shelf()
+    l.photos[0].flags |= FROM_FOLDER
+    l.photos[1].flags |= FROM_FOLDER | FROM_GOOGLE | IS_VIDEO
+    l.photos[6].flags |= FROM_FOLDER | FROM_GOOGLE
+    l.reindex()
+    assert l.search("google").len() == 2
+    assert l.search("google singapore 2025 video").len() == 1
+    assert l.search("apple").len() == 4
+    assert l.search("icloud").len() == 4
+    assert l.search("local").len() == 1
+    assert l.search("local google").is_empty()
+    assert l.search("singapore").len() == 6
+}

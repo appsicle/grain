@@ -1,0 +1,128 @@
+/// A match is a union across sources for the same word, then an intersection
+/// across words. Photo rows always stay in the same order as the filmstrip.
+namespace grain
+
+fn filler(w: str) -> bool {
+    w.is_empty() || w == "in" || w == "at" || w == "the" || w == "of" || w == "a" || w == "with" || w == "and" || w == "my" || w == "photos" || w == "from" || w == "on" || w == "pictures" || w == "show" || w == "find" || w == "during" || w == "+"
+}
+
+fn query_words(q: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for word in lower(q).split(" ") {
+        if !filler(word) { words.push(word.clone()) }
+    }
+    words
+}
+
+fn date_filter(w: str) -> bool {
+    if w.len() == 4 && (std.num.parse_i64(w) ?? 0) >= 1800 { return true }
+    if w.len() < 3 { return false }
+    for m in 1..13i64 {
+        let name = lower(month_name(m))
+        if name == w || name[0..3] == w { return true }
+    }
+    false
+}
+
+fn filter_only(w: str) -> bool {
+    w == "google" || w == "apple" || w == "icloud" || w == "local" || w == "videos" || w == "video" || w == "movies" || w == "movie" || w == "favorites" || w == "favorite" || w == "screenshots" || w == "screenshot" || date_filter(w)
+}
+
+fn relative_period(period: str) -> bool {
+    period == "year" || period == "month" || period == "week" || period == "summer" || period == "winter" || period == "spring" || period == "autumn" || period == "fall"
+}
+
+fn in_period(day: i64, today: i64, period: str, last: bool) -> bool {
+    if period == "today" { return day == today }
+    if period == "yesterday" { return day == today - 1 }
+    let back: i64 = if last { 1 } else { 0 }
+    if period == "week" { let monday = today - (today + 3) % 7 - back * 7; return day >= monday && day < monday + 7 }
+    let d = date_of(day)
+    let now = date_of(today)
+    if period == "year" { return d.y == now.y - back }
+    if period == "month" { return d.y * 12 + d.m == now.y * 12 + now.m - back }
+    // Three-month seasons. "Last" means the most recently completed one.
+    let start: i64 = if period == "spring" { 3 } else if period == "summer" { 6 } else if period == "winter" { 12 } else { 9 }
+    let first = now.y * 12 + start
+    if start == 12 && now.m < 3 { first -= 12 }
+    if last && now.y * 12 + now.m < first + 3 { first -= 12 }
+    let month = d.y * 12 + d.m
+    month >= first && month < first + 3
+}
+
+/// Same values as the field constants in native/search.m.
+fn search_scope(w: str) -> (u32, str) {
+    if w.starts_with("person:") { return (1, w[7..w.len()].clone()) }
+    if w.starts_with("text:") { return (2, w[5..w.len()].clone()) }
+    if w.starts_with("place:") { return (3, w[6..w.len()].clone()) }
+    if w.starts_with("object:") { return (4, w[7..w.len()].clone()) }
+    (0, w.clone())
+}
+
+fn Library.intersect(l: Library, mask: [u8], previous: [u64], first: bool) -> Vec<u64> {
+    let result: Vec<u64> = []
+    if first {
+        for i in 0..mask.len() { if mask[i] != 0 && l.mark[i] != 3 { result.push(i) } }
+    } else {
+        for i in previous { if mask[i] != 0 { result.push(i) } }
+    }
+    result
+}
+
+pub fn Library.lookup(l: Library, q: str) -> Vec<u64> needs { Native } {
+    let ready = Native.search_ready() != 0
+    let words = lower(q).split(" ")
+    let hits: Vec<u64> = []
+    let k: u64 = 0
+    while k < words.len() {
+        if filler(words[k]) { k += 1; continue }
+        let first = hits.is_empty()
+        let location = k > 0 && (words[k-1] == "in" || words[k-1] == "at" || words[k-1] == "from")
+        let scoped = search_scope(words[k])
+        let word = scoped.1
+        let field = scoped.0
+        let mask: Vec<u8> = Vec.filled<u8>(l.photos.len(), 0)
+        k += 1
+        let period = (word == "last" || word == "this") && k < words.len() && relative_period(words[k])
+        if field == 0 && (period || word == "today" || word == "yesterday") {
+            let unit = if period { words[k].clone() } else { word.clone() }
+            if period { k += 1 }
+            let today = Native.today()
+            for i in 0..l.photos.len() {
+                if in_period(day_of(l.photos[i].t), today, unit, word == "last") { mask[i] = 1 }
+            }
+        } else {
+            let source: u32 = 0
+            if ready && (field != 0 || !filter_only(word)) {
+                // Ask for an exact phrase first so a name or city cannot be
+                // assembled from unrelated words elsewhere on the same photo.
+                if field == 0 || field == 1 || field == 3 {
+                    let mode: u32 = if field == 1 { 6 } else if field == 3 || location { 7 } else { 5 }
+                    let phrase = word.clone()
+                    let end = k
+                    while end < words.len() && end < k + 3 && !filler(words[end]) && search_scope(words[end]).0 == 0 {
+                        phrase = "$phrase ${words[end]}"
+                        end += 1
+                    }
+                    while end > k {
+                        source = Native.search_term(std.bytes.of_str(phrase), mode, mut mask)
+                        if source == 2 { k = end; break }
+                        end -= 1
+                        phrase = phrase[0..phrase.len()-words[end].len()-1].clone()
+                    }
+                    if location && field == 0 && source == 0 {
+                        source = Native.search_term(std.bytes.of_str(word), 7, mut mask)
+                    }
+                }
+                if source == 0 { source = Native.search_term(std.bytes.of_str(word), field, mut mask) }
+            }
+            // Exact identities and scoped searches exclude unrelated text matches.
+            if field == 0 && source != 2 {
+                for i in l.search(word) { mask[i] = 1 }
+            }
+        }
+        hits = l.intersect(mask, hits, first)
+        if hits.is_empty() { break }
+    }
+    hits
+}

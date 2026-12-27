@@ -1,0 +1,739 @@
+/// Grain: every photo you own on one glass strip.
+namespace grain
+
+fn load(mut a: App) needs { Native } {
+    let n = Native.lib_count().to_u64()
+    let list: Vec<Asset> = Vec.filled<Asset>(n, Asset {})
+    if n > 0 { Native.lib_read(mut list) }
+    a.lib.photos = move list
+    a.wrap = if n > 0 { n } else { 1 }
+    a.lib.arrange()
+    a.plan_dirty = true
+    a.sel.on = Vec.filled<u8>(n, 0)
+    a.lib.words = Vec.filled<str>(n, "")
+    a.slot_of = Vec.filled<u32>(n, 0)
+    a.fine_of = Vec.filled<u32>(n, 0)
+    a.owner = Vec.filled<u32>(SLOTS, 0)
+    a.used = Vec.filled<u64>(SLOTS, 0)
+    a.born = Vec.filled<f64>(SLOTS, -1.0)
+    a.lit = Vec.filled<u8>(n, 0)
+    if !a.lib.places.is_empty() { a.spin = a.lib.places[0].lon * 0.0174533 - 0.6 }
+    a.layout()
+    if a.board.enabled { a.rebuild_boards() }
+}
+
+/// Copies fresh colours, fingerprints and words without moving anything.
+fn refresh(mut a: App, words: bool) needs { Native } {
+    let n = a.lib.photos.len()
+    if n == 0 || Native.lib_count().to_u64() != n { return }
+    let list: Vec<Asset> = Vec.filled<Asset>(n, Asset {})
+    Native.lib_read(mut list)
+    for i in 0..n {
+        if a.lib.photos[i].flags & IS_FAVORITE != 0 { list[i].flags |= IS_FAVORITE }
+        else if list[i].flags & IS_FAVORITE != 0 { list[i].flags -= IS_FAVORITE }
+    }
+    a.lib.photos = move list
+    a.lib.colour()
+    if !words { return }
+    a.dense = true
+    for i in 0..n { if a.lib.photos[i].flags & HAS_THUMB == 0 { a.dense = false; break } }
+    let buf: Vec<u8> = Vec.filled<u8>(2048, 0)
+    let changed = false
+    for i in 0..n {
+        let file = a.lib.photos[i].flags & FROM_FOLDER != 0
+        if !file && (a.lib.photos[i].flags & 16 == 0 || !a.lib.words[i].is_empty()) { continue }
+        let k = Native.tags(i.to_u32(), mut buf).to_u64()
+        if k > 0 {
+            let term = std.text.from_utf8_lossy(buf.view_of()[0..k])
+            if a.lib.words[i] != term { a.lib.words[i] = move term; changed = true }
+        }
+    }
+    if changed { a.lib.reindex(); if !a.sel.active && !a.query.is_empty() { a.find() } }
+}
+
+/// What the pointer is over: the clickable drawn last wins.
+fn App.under(a: App) -> u32 {
+    let id: u32 = 0
+    for h in a.hits { if h.r.has(a.mx, a.my) { id = h.id } }
+    if id == 0 && a.on_board() && a.sel.op == 0 {
+        if a.ticket_hit() { return 100 }
+        if a.print_at(a.mx,a.my) != NONE { return 6 }
+    }
+    id
+}
+
+fn App.photo_at(a: App, x: f32, y: f32) -> u64 {
+    if a.board_scope() {
+        let j = a.print_at(x,y)
+        if j == NONE { return NONE }
+        return a.board.prints[j].id.to_u64()
+    }
+    if !a.win().has(x, y) { return NONE }
+    if a.out.to == 1.0 {
+        if y < a.win().y + 84.0 { return NONE }
+        let dx = x - a.win().x - 28.0
+        let dy = y - a.win().y - 96.0 + a.scroll
+        if dx < 0.0 || dy < 0.0 { return NONE }
+        let k = (dy / a.cell).floor().to_u64() * a.per + (dx / a.cell).floor().to_u64()
+        if k < a.shown.len() && a.gallery_rect(k).has(x, y) { return a.shown[k] }
+        return NONE
+    }
+    if a.mode != .Strip || a.cam.s <= 0.0 { return NONE }
+    let c = (x - a.cam.x) / a.cam.s - 0.5
+    let q = ((y - a.cam.y) / a.cam.s).floor()
+    if q < 0.0 || q >= a.rows.to_f32() { return NONE }
+    let best = NONE
+    let d: f32 = 3.0
+    // columns are in time order, so binary search then look around
+    let lo = a.lower_col(c - 2.5)
+    while lo < a.col.len() && a.col[lo] <= c + 2.5 {
+        let e = (a.col[lo] - c).abs() * 1.01 + (a.row[lo] - q).abs()
+        if e < d && a.lib.mark[lo] != 3 { d = e; best = lo }
+        lo += 1
+    }
+    best
+}
+
+fn App.act(mut a: App, id: u32) needs { Native } {
+    if a.sel.op != 0 && id != 93 && !(id >= 70 && id < 75) { return }
+    if id >= 94 && id <= 101 { a.board_action(id); return }
+    if id >= 80 && id <= 93 { a.organize_action(id); return }
+    match id {
+        10 => a.go(.Strip)
+        11 => a.go(.Globe)
+        12 => a.go(.Clean)
+        13 => a.decide(false)
+        14 => a.decide(true)
+        15 => a.keep_best()
+        20 => {
+            if !a.pending_delete.is_empty() { return }
+            for i in 0..a.lib.mark.len() {
+                if a.lib.mark[i] == 2 { a.pending_delete.push(i.to_u32()) }
+            }
+            if !a.pending_delete.is_empty() { Native.delete(a.pending_delete) }
+        }
+        21 => a.leave()
+        22 => { a.query = ""; a.release() }
+        50 => { a.quit = true }
+        51 => Native.window(1)
+        52 => Native.window(2)
+        60 => { a.query = ""; a.release() }
+        61 => { a.deselect(); if a.photo != NONE { a.leave() }; a.typing = true; if a.mode != .Strip { a.go(.Strip); a.typing = true } }
+        62 => Native.settings()
+        _ => {
+            if id >= 100000 {
+                a.jump((id - 100000).to_u64())
+            } else if id >= 70 && id < 75 { a.recolour(id - 70) } else if id >= 30 && id < 50 {
+                let k = (id - 30).to_u64()
+                let words = a.suggestions()
+                if k < words.len() { a.query = words[k].clone(); a.typing = false; a.find() }
+            } else if id >= 1000 && id < 2000 {
+                let p = a.lib.places[(id - 1000).to_u64()]
+                let which: Vec<u64> = []
+                for i in 0..a.lib.city.len() { if a.lib.city[i] == p.city + 1 && a.lib.mark[i] != 3 { which.push(i) } }
+                let n = which.len()
+                a.gather(move which, a.lib.cities[p.city].name.clone(), "$n ${if n == 1 { "item" } else { "items" }}")
+            } else if id >= 2000 { a.manual = true; a.pick = a.lib.stacks[a.stack].from + (id - 2000).to_u64() }
+        }
+    }
+}
+
+fn App.press_at(mut a: App, e: Event) needs { Native } {
+    a.down = true
+    a.moved = 0.0
+    let id = a.under()
+    a.grab = id
+    if id >= 100000 { a.rail_dx = 0.0 }
+    if id != 61 && !(id >= 30 && id < 50) { a.typing = false }
+    if id == 6 { a.pick_print(a.print_at(a.mx,a.my)); return }
+    if id == 0 && a.on_board() { a.down = false; return }
+    if a.mode == .Globe && a.out.to == 0.0 && a.win().has(a.mx,a.my) && (id == 0 || (id >= 1000 && id < 2000)) {
+        a.grab = 4
+        a.place_down = id
+        a.stop_earth()
+        return
+    }
+    if id == 3 { let d = a.dial_at(); a.dial_a = (a.my - d.cy()).atan2(a.mx - d.cx()) }
+    if id != 0 { if id != 3 && id != 61 { a.play(a.snd.click, 0.55, if id >= 10 && id < 13 { 0.92 + 0.08 * (id - 10).to_f32() } else { 1.0 }) }; return }
+    if !a.win().has(a.mx, a.my) { a.down = false; return }
+    a.grab = 5; a.fling = 0.0
+}
+
+fn App.lift_at(mut a: App, e: Event) needs { Native } {
+    if !a.down { return }
+    a.down = false
+    let id = a.grab
+    a.grab = 0
+    if id == 6 { a.drop_print(e.mods); return }
+    let still = a.moved < 5.0
+    if id == 4 {
+        if still || a.time - a.last_drag > 0.075 { a.stop_earth() }
+        if still && a.place_down != 0 && a.under() == a.place_down { a.act(a.place_down) }
+        else if still && e.a >= 2 { a.zoom_earth(if a.earth_scale >= 6.0 { 1.0 } else { a.earth_scale * 2.4 }, a.mx, a.my) }
+        a.place_down = 0
+        return
+    }
+    if id == 3 {
+        if still && a.photo == NONE && a.mode == .Strip { let c = a.win(); if a.level() > 0.04 { a.aim = a.home(); a.play(a.snd.zoom_out, 0.5, 1.0) } else { a.zoom_to(34.0, c.cx(), c.cy(), false); a.play(a.snd.zoom_in, 0.5, 1.0) }; a.glide = 7.0 }
+        return
+    }
+    if id >= 100000 && !still { return }
+    let selecting = (a.sel.active && a.photo == NONE) || e.mods & 3 != 0
+    if id >= 100000 && selecting { a.select_visible((id - 100000).to_u64(), e.mods & 1 != 0); return }
+    if id != 0 && id != 4 && id != 5 { if a.under() == id { a.act(id) }; return }
+    if !still || id == 4 || a.sel.op != 0 { return }
+    if selecting {
+        let i = if a.photo != NONE && a.framed(a.photo).has(a.mx,a.my) { a.photo } else { a.photo_at(a.mx,a.my) }
+        if i != NONE { a.select_visible(i, e.mods & 1 != 0) }
+        return
+    }
+    if a.photo != NONE {
+        let r = a.framed(a.photo)
+        if !r.has(a.mx, a.my) && a.zoom.to <= 1.05 {
+            let j = a.photo_at(a.mx, a.my)
+            if j != NONE && j != a.photo { a.jump(j) } else { a.leave() }
+            return
+        }
+        if e.a >= 2 { let on = a.zoom.to > 1.05; a.zoom.to = if on { 1.0 } else { 3.0 }; if on { a.pan_x.to = 0.0; a.pan_y.to = 0.0 } else { a.pan_x.to = std.f32.clamp((a.mx - r.cx()) / r.w, -0.33, 0.33); a.pan_y.to = std.f32.clamp((a.my - r.cy()) / r.h, -0.33, 0.33) }; a.play(if on { a.snd.zoom_out } else { a.snd.zoom_in }, 0.5, 1.0) } else if a.zoom.to <= 1.05 && !r.has(a.mx, a.my) { a.leave() }
+        return
+    }
+    let i = a.photo_at(a.mx, a.my)
+    if i == NONE { return }
+    if a.out.to == 1.0 || a.cam.s > 44.0 { a.jump(i); return }
+    a.play(a.snd.zoom_in, 0.55, 1.0)
+    a.gather_section(a.lib.section_of[i], false)
+    a.grid_focus = i
+    a.follow(i)
+}
+
+fn App.move_to(mut a: App, e: Event) needs { Native } {
+    if a.grab == 6 && e.a == 2 { return }
+    a.mx = e.x
+    a.my = e.y
+    if !a.down { return }
+    a.moved += e.dx.abs() + e.dy.abs()
+    if a.grab == 6 {
+        a.drag_print()
+        a.board.tilt.v = std.f32.clamp(a.board.tilt.v - e.dx * 0.049, -2.4, 2.4)
+        return
+    }
+    if a.grab >= 100000 || a.grab == 65 {
+        a.scroll_rail(0.0 - e.dx)
+    } else if a.grab == 3 {
+        let d = a.dial_at()
+        let t = (a.my - d.cy()).atan2(a.mx - d.cx())
+        let by = t - a.dial_a
+        if by > std.f32.PI { by -= std.f32.TAU }
+        if by < 0.0 - std.f32.PI { by += std.f32.TAU }
+        a.dial_a = t
+        a.wind(by)
+    } else if a.grab == 4 {
+        a.pan_earth(e.dx, e.dy, true)
+    } else if a.grab == 5 {
+        if a.photo != NONE { if a.zoom.x > 1.02 { let r = a.framed(a.photo); a.pan(0.0 - e.dx / r.w / a.zoom.x, 0.0 - e.dy / r.h / a.zoom.x) } } else if a.out.to == 1.0 { a.scroll -= e.dy; a.fling = 0.0 - e.dy / a.dt.max(0.004) } else if a.mode == .Strip { let c = a.held(Cam { x: a.cam.x + e.dx, y: a.cam.y + e.dy, s: a.cam.s }); a.cam = c; a.aim = c; a.slosh += e.dx * 0.05 }
+    }
+}
+
+fn App.pan(mut a: App, dx: f32, dy: f32) {
+    let lim = (0.5 - 0.5 / a.zoom.x.max(1.0)).max(0.0)
+    a.pan_x.x = std.f32.clamp(a.pan_x.x + dx, 0.0 - lim, lim)
+    a.pan_y.x = std.f32.clamp(a.pan_y.x + dy, 0.0 - lim, lim)
+    a.pan_x.to = a.pan_x.x
+    a.pan_y.to = a.pan_y.x
+}
+
+/// The dial does whatever the screen needs: zoom, spin, scroll or page.
+fn App.wind(mut a: App, by: f32) {
+    a.angle += by
+    a.slosh += by * 16.0
+    let c = a.win()
+    if a.movie > 0 { return }
+    if a.photo != NONE { a.zoom.to = std.f32.clamp(a.zoom.to * (by * 0.55).exp(), 1.0, 12.0); if a.zoom.to < 1.02 { a.pan_x.to = 0.0; a.pan_y.to = 0.0 } } else if a.out.to == 1.0 { a.scroll = std.f32.clamp(a.scroll + by * 260.0, 0.0, a.scroll_max()) } else if a.mode == .Globe { a.zoom_earth(a.earth_scale * (by * 0.45).exp(), c.cx(), c.cy()) } else if a.mode == .Strip { let top = std.f32.max(320.0, a.fit() * 1.01) / a.fit(); a.zoom_to(a.cam.s * (by / 4.6 * top.ln()).exp(), c.cx(), c.cy(), true) }
+}
+
+fn App.wheel(mut a: App, e: Event) needs { Native } {
+    if a.under() >= 100000 || a.under() == 65 { a.scroll_rail(0.0 - e.dx - e.dy); return }
+    if a.on_board() { return }
+    if !a.board.enabled && a.dial_at().has(a.mx, a.my) { a.grab = 3; a.wind(e.dy * 0.01); a.grab = 0; return }
+    if a.photo != NONE {
+        if a.zoom.x > 1.03 { let r = a.framed(a.photo); a.pan(0.0 - e.dx / r.w / a.zoom.x, 0.0 - e.dy / r.h / a.zoom.x) } else if e.a == 0 && a.other == NONE && a.slide.x.abs() < 0.02 { if e.dx < -14.0 { a.turn_page(1) } else if e.dx > 14.0 { a.turn_page(-1) } }
+        return
+    }
+    if a.out.to == 1.0 { a.scroll -= e.dy; if a.scroll < -60.0 { a.scroll = -60.0 }; let m = a.scroll_max() + 60.0; if a.scroll > m { a.scroll = m }; return }
+    if a.mode == .Globe {
+        if e.mods & 2 != 0 { a.zoom_earth(a.earth_scale * (e.dy * 0.01).exp(), a.mx, a.my) }
+        else { a.pan_earth(e.dx, e.dy, false) }
+        return
+    }
+    if a.mode != .Strip { return }
+    if e.mods & 2 != 0 { a.zoom_to(a.cam.s * (e.dy * 0.01).exp(), a.mx, a.my, true); return }
+    let c = a.held(Cam { x: a.cam.x + e.dx + (if a.cam.s < a.fit() * 1.02 { 0.0 } else { 0.0 }), y: a.cam.y + e.dy, s: a.cam.s })
+    a.cam = c
+    a.aim = c
+    a.slosh += e.dx * 0.02
+}
+
+fn App.pinch(mut a: App, e: Event) needs { Native } {
+    if a.movie > 0 { return }
+    if a.on_board() {
+        if a.sel.active || a.sel.op != 0 || a.grab == 6 { return }
+        if e.dx > 0.025 || e.dy > 0.5 {
+            let i = a.photo_at(e.x,e.y)
+            if i != NONE && !a.ticket_hit() { a.jump(i) }
+        }
+        return
+    }
+    if a.mode == .Globe && a.out.to == 0.0 && a.photo == NONE {
+        let scale = if e.dy > 0.5 { if a.earth_scale > 1.05 { 1.0 } else { 3.0 } } else { a.earth_scale * (1.0 + e.dx).max(0.1) }
+        a.zoom_earth(scale, e.x, e.y)
+        return
+    }
+    if e.dy > 0.5 { if a.photo != NONE { a.zoom.to = if a.zoom.to > 1.05 { 1.0 } else { 3.0 }; a.pan_x.to = 0.0; a.pan_y.to = 0.0 }; return }
+    let k = (1.0 + e.dx).max(0.2)
+    if a.photo != NONE {
+        if a.zoom.to * k < 0.86 { a.leave(); return }
+        a.zoom.to = std.f32.clamp(a.zoom.to * k, 0.8, 14.0)
+        a.zoom.x = a.zoom.to.max(1.0)
+        if a.zoom.to < 1.0 && e.a >= 8 { a.zoom.to = 1.0 }
+        if a.zoom.to < 1.02 { a.pan_x.to = 0.0; a.pan_y.to = 0.0 }
+        return
+    }
+    if a.sel.op != 0 { return }
+    if a.out.to == 1.0 { if e.dx < -0.05 { a.query = ""; a.release() }; return }
+    if a.mode == .Strip { let b = a.cam.s; a.zoom_to(a.cam.s * k, a.mx, a.my, true); if b < 14.0 && a.cam.s >= 14.0 { a.play(a.snd.zoom_in, 0.4, 1.1) } else if b >= 14.0 && a.cam.s < 14.0 { a.play(a.snd.zoom_out, 0.4, 1.0) } }
+}
+
+fn App.key(mut a: App, e: Event) needs { Native } {
+    let code = e.a
+    if a.grab == 6 { return }
+    if code == 53 && a.on_board() && !a.typing && !a.sel.active && a.board.reverse != NONE {
+        a.board.flip.to = 0.0
+        return
+    }
+    if a.sel.op != 0 { return }
+    if code >= 123 && code <= 126 && e.mods & 2 == 0 {
+        if e.b == 0 { a.start_arrow(code) }
+        return
+    }
+    if a.held_key != 0 || a.scanning { a.end_hold(true) }
+    if code == 53 && a.sel.active { a.deselect(); return }
+    if e.mods & 2 != 0 && code == 0 { if a.photo != NONE { a.leave() }; a.select_all(); return }
+    if a.sel.active && code == 51 { a.submit(5); return }
+    if e.mods & 2 != 0 { if code == 3 { a.act(61) }; if code == 13 { a.quit = true }; return }
+    match code {
+        53 => { if a.photo != NONE { a.leave() } else if a.typing || !a.query.is_empty() { a.query = ""; a.typing = false; a.release() } else if a.out.to == 1.0 { a.release() } else if a.mode == .Globe && a.earth_scale > 1.0 { let b = a.ball(); a.zoom_earth(1.0, b.0, b.1) } else if a.board.enabled && (a.mode != .Strip || !a.board.home) { a.board_action(94) } else if a.mode != .Strip { a.go(.Strip) } else { if a.level() > 0.02 { a.play(a.snd.zoom_out, 0.5, 1.0) }; a.aim = a.home(); a.glide = 8.0 } }
+        51 => { if a.typing || !a.query.is_empty() { let n = a.query.len(); if n > 0 { let q = n - 1; while q > 0 && !a.query.is_char_boundary(q) { q -= 1 }; a.query = a.query[0..q].clone(); a.play(a.snd.key, 0.35, 0.9); a.find() } } }
+        36 => { if a.mode == .Clean && a.photo == NONE { a.keep_best() } else if a.typing { a.typing = false } }
+        49 => { if a.photo != NONE && a.lib.photos[a.photo].flags & IS_VIDEO != 0 { a.movie_button() } else if a.photo != NONE { a.leave() } else if a.hover != NONE && !a.typing { a.view(a.hover) } }
+        48 => { a.go(if a.mode == .Strip { .Globe } else if a.mode == .Globe { .Clean } else { .Strip }) }
+        _ => {}
+    }
+}
+
+pub fn App.step_pick(mut a: App, by: i64) needs { Native } {
+    if a.pick == NONE { return }
+    let s = a.lib.stacks[a.stack]
+    let i = a.pick.to_i64()
+    for _ in 0..s.n { i += by; if i < s.from.to_i64() { i = (s.from + s.n - 1).to_i64() }; if i >= (s.from + s.n).to_i64() { i = s.from.to_i64() }; if a.lib.mark[i.to_u64()] == 0 { a.manual = true; a.pick = i.to_u64(); if !a.scanning { a.play(a.snd.tick, 0.4, 1.0) }; return } }
+}
+
+fn App.typed(mut a: App, c: u32) needs { Native } {
+    if a.grab == 6 || a.sel.op != 0 || a.sel.active || (a.photo != NONE && !a.typing) { return }
+    if a.mode == .Clean { if c == 107 || c == 75 { a.decide(false) } else if c == 120 || c == 88 { a.decide(true) }; return }
+    if !a.typing && c == 32 { return }
+    if !a.typing { a.typing = true; if a.mode != .Strip { a.go(.Strip); a.typing = true } }
+    if c == 32 && a.query.is_empty() { return }
+    a.query.push_scalar(c)
+    a.play(a.snd.key, 0.4, 0.95 + rnd(c.to_f32()) * 0.12)
+    a.find()
+}
+
+fn App.take(mut a: App, e: Event) needs { Native } {
+    if a.state == 3 && e.kind != 11 && e.kind != 12 && e.kind != 24 { return }
+    match e.kind {
+        1 => a.move_to(e)
+        22 => {
+            a.mx = e.x
+            a.my = e.y
+            if !a.down && !a.sel.active && a.under() == 6 {
+                a.turn_print(a.print_at(e.x,e.y))
+                a.play(a.snd.tick,0.55,1.12)
+            }
+        }
+        2 => { if a.held_key != 0 || a.scanning { a.end_hold(true) }; a.mx = e.x; a.my = e.y; a.press_at(e) }
+        3 => { a.mx = e.x; a.my = e.y; a.lift_at(e) }
+        4 => { a.mx = e.x; a.my = e.y; a.wheel(e) }
+        5 => { a.mx = e.x; a.my = e.y; a.pinch(e) }
+        6 => a.key(e)
+        21 => { if (a.held_key != 0 && e.a == a.held_key) || e.a == 0 { a.end_hold(true) } }
+        7 => a.typed(e.a)
+        24 => { a.source_update = true }
+        23 => {
+            if !a.sel.active && a.sel.op == 0 && a.photo == NONE && a.out.to == 1.0 && !a.query.is_empty() && a.title == a.query { a.find() }
+        }
+        9 => { let k = e.b.to_u64(); if a.owner[k] > 0 && (a.owner[k] - 1).to_u64() % a.wrap == e.a.to_u64() { a.born[k] = a.time } }
+        10 => { if e.b == 3 { if e.a.to_u64() == a.staged { a.staged_ok = true } } else if a.photo != NONE && e.a.to_u64() == a.photo && e.b == a.place { a.has_pixels = true; if e.x > 0.5 { a.sharp = true; a.fade = 1.0 } else if a.scanning { a.fade = 1.0 } } }
+        11 => { let was = a.state; a.state = Native.lib_state(); if a.state == 2 { if was != 2 { load(mut a) }; if e.a == 2 { a.ready = a.lib.photos.len(); a.making = 0; refresh(mut a, true); a.rank_stacks(); if a.mode == .Clean { a.stack = 0; a.next_shot() }; Native.tags_start() } } }
+        12 => { a.quit = true }
+        13 => { if e.mods == 0 { a.ready = e.a.to_u64(); a.making = e.b.to_u64(); if a.ready % 256 == 0 || a.ready == a.making || a.making < 2000 { refresh(mut a, false) } } else { a.tagged = e.a.to_u64(); if a.tagged % 400 == 0 || a.tagged == e.b.to_u64() { refresh(mut a, true) } } }
+        15 => {
+            if a.mode == .Clean && a.pick != NONE && a.stack < a.lib.stacks.len() {
+                let s = a.lib.stacks[a.stack]
+                if s.from == e.a.to_u64() { a.suggest(s) }
+            }
+        }
+        16 => a.recolour(e.a)
+        17 => a.finish_bulk(e)
+        18 => { if a.sel.op == 1 { a.sel.progress = e.a.to_u64() } }
+        19 => { if a.movie > 0 && e.b.to_u64() == a.photo { if e.a == 0 { a.movie = 0; a.lib_note = "Video unavailable" } else { a.movie = 2 } } }
+        20 => a.open_album(e)
+        14 => {
+            if e.a == 1 {
+                let n = a.pending_delete.len()
+                for id in a.pending_delete { a.mark_deleted(id.to_u64()) }
+                a.lib.refresh_live()
+                if a.board.enabled { a.rebuild_boards() }
+                a.plan_dirty = true
+                a.play(a.snd.done, 0.7, 1.0)
+                a.lib.find_stacks()
+                a.stack = 0
+                a.next_shot()
+                a.lib_note = "$n moved to Recently Deleted"
+            } else if e.b == 1 { a.lib_note = "Test library. Nothing deleted." }
+            else if e.b == 3 { a.lib_note = "Read-only selection. Nothing changed." }
+            else if e.b == 2 { a.lib_note = "Photos did not delete the selection" }
+            a.pending_delete.clear()
+        }
+        _ => {}
+    }
+    if (e.kind == 2 || e.kind == 6) && !a.lib_note.is_empty() { a.lib_note = "" }
+}
+
+fn App.look(mut a: App) needs { Native } {
+    // bare metal moves the window; macOS needs to know before the press
+    let hit = a.under()
+    let bare = if a.on_board() { a.my < 46.0 && !a.typing } else { !a.win().has(a.mx,a.my) && !a.tank().has(a.mx,a.my) }
+    Native.window(if hit == 0 && a.mx >= 0.0 && !a.down && bare { 10 } else { 11 })
+    if a.mx >= 0.0 {
+        Native.window(if a.down && (a.grab == 3 || a.grab == 4 || a.grab == 6 || a.grab >= 100000) { 7 } else if hit == 6 { 6 } else if hit == 61 { 8 } else if hit != 0 { 4 } else { 5 })
+    }
+    let was = a.hover
+    let can = (a.photo == NONE || (a.zoom.to <= 1.05 && !a.framed(a.photo).has(a.mx, a.my))) && !(a.down && a.moved > 5.0) && (hit == 0 || hit == 6)
+    let i = if can { a.photo_at(a.mx, a.my) } else { NONE }
+    a.pointed = if hit >= 100000 { (hit - 100000).to_u64() } else { i }
+    if i != NONE { if i != a.hover && a.out.to == 1.0 { a.hot.x = 0.0 }; a.hover = i }
+    a.hot.to = if i != NONE && (a.out.to == 1.0 || a.cam.s < 40.0) { 1.0 } else { 0.0 }
+    if i == NONE && a.hot.x < 0.02 { a.hover = NONE }
+    if i != NONE && was != i { a.busy = true }
+}
+
+fn env(name: str) -> str needs { Native } {
+    let b: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let n = Native.env(std.bytes.of_str(name), mut b).to_u64()
+    std.text.from_utf8_lossy(b.view_of()[0..n])
+}
+
+fn wav(name: str) -> u32 needs { Native } { Native.sound_load(std.bytes.of_str(name)) }
+
+/// Silent checks for the sample run. Only report a label if the intended action didn't happen.
+fn App.verify(a: App, name: str, old: u64, chosen: u64, rail: u64, stack: u64, n: u64, spin: f32, scale: f32, x: f32, y: f32, scroll: f32, zoom: f32) needs { Native } {
+    let ok = match name {
+        "board_flip" => a.board.reverse != NONE && a.board.flip.to == 1.0
+        "board_face" => a.board.flip.to == 0.0 && a.photo == NONE
+        "board_home" => a.on_board()
+        "board_drag" => a.on_board() && a.board.prints[a.board.prints.len()-1].x > 0.0 && a.board.active == NONE
+        "board_restore" => a.on_board() && a.board.prints[a.board.prints.len()-1].x > 0.0
+        "board_reset" => a.on_board() && a.board.prints[a.board.prints.len()-1].x < 0.0
+        "board_open" => a.photo != NONE && a.photo == a.board.prints[a.board.prints.len()-1].id.to_u64()
+        "board_next" => a.photo != NONE && a.photo == a.lib.offset(old,1)
+        "board_back" => a.lens.to == 0.0 && a.board.home
+        "board_second" => a.on_board() && a.board.page == 1
+        "board_ticket" => a.board.group && a.out.to == 1.0 && a.shown.len() == a.board.sheets[a.board.page].items.len()
+        "board_select" => a.sel.active && a.sel.count == 1
+        "board_pin" => a.board.custom && a.board.page == 0 && a.board.prints.len() == 1 && !a.sel.active
+        "board_library" => a.board.enabled && !a.board.home && a.mode == .Strip
+        "board_classic" => !a.board.enabled
+        "launch_first" => a.photo == 0
+        "large_next" => a.photo == 1
+        "grid_jump" => a.photo == 5
+        "distant" => a.photo == 13
+        "revisit" => a.photo == 5
+        "detail" => a.photo != NONE && a.zoom.to > 1.04
+        "photo_open" => a.photo == 0
+        "direct_photo" => a.photo == 1
+        "direct_video" => a.photo == 3
+        "photo_next" => a.photo == 1
+        "photo_next2" => a.photo == 2
+        "photo_reverse" => a.photo == 1
+        "photo_return" => a.photo == 2
+        "video_open" => a.photo == 3
+        "video_adjacent" => a.photo == 4
+        "video_adjacent2" => a.photo == 5
+        "photo_after_video" => a.photo == 6
+        "video_reverse" => a.photo == 5
+        "focused" => a.photo != NONE && a.photo == rail
+        "date_pair" => a.photo == 2 && a.query.is_empty() && a.shown.len() == 2 && a.lit[2] == 1
+        "date_after" => a.photo == 3 && a.shown.len() == 5 && a.lit[3] == 1 && a.lit[2] == 0
+        "picked_pair" => a.sel.count == 2 && a.sel.on[1] == 1 && a.sel.on[2] == 1
+        "pair" => a.shown.len() == 2 && a.shown[0] == 1 && a.shown[1] == 2
+        "last" => a.photo == 7
+        "outside" => a.photo == 3 && a.shown.len() == 2 && a.query == "favorites"
+        "only_current" => a.sel.count == 1 && a.sel.on[7] == 1 && a.lit[7] == 1
+        "start_set" => a.photo != NONE && a.photo == a.shown[0]
+        "end_set" => a.photo != NONE && a.photo == a.shown[a.shown.len()-1]
+        "zip_right" => a.photo != NONE && a.held_key == 124 && a.photo == a.adjacent(old, 1)
+        "zip_left" => a.photo != NONE && a.held_key == 123 && a.photo == a.adjacent(old, -1)
+        "land" => a.held_key == 0 && !a.scanning && a.photo == old && a.scan_count > 1
+        "resume" => a.photo != NONE && a.sharp
+        "select_mode" => a.sel.active
+        "toggle_favorites" => a.query == "favorites"
+        "toggle_back" => a.query.is_empty() && a.out.to == 0.0
+        "albums" => a.under() == 87
+        "cmd_item" => a.sel.active && a.sel.count == 1
+        "single" => a.sel.count == 1
+        "range" => a.sel.count == 4
+        "group" => a.sel.count == a.shown.len() && a.sel.count > 1
+        "bulk_download" => a.sel.op == 1
+        "bulk_favorite" => a.sel.op == 2
+        "bulk_album" => a.sel.op == 4
+        "bulk_delete" => a.sel.op == 5
+        "cancel_selection" => !a.sel.active
+        "videos" => a.query == "videos" && a.shown.len() == 2
+        "video_next" => a.photo != old && a.autoplay
+        "stopped" => a.movie == 0
+        "space_open" => old == NONE && a.photo != NONE
+        "space_close" => old != NONE && a.lens.to == 0.0
+        "swipe" => a.photo == a.adjacent(old, 1)
+        "suggestion" => !a.query.is_empty() && a.out.to == 1.0
+        "shortcut" => a.typing
+        "tab" => a.mode == .Globe
+        "return_strip" => a.mode == .Strip
+        "section" => a.out.to == 1.0 && !a.shown.is_empty()
+        "gallery_scroll" => a.scroll > scroll
+        "gallery_reverse" => a.scroll < scroll
+        "open" => a.photo != NONE && old == NONE
+        "next" => a.photo != NONE && a.photo == a.adjacent(old, 1)
+        "prev" => a.photo == a.adjacent(old, -1)
+        "zoom" => a.zoom.to > zoom
+        "pan" => a.pan_x.x != 0.0 || a.pan_y.x != 0.0
+        "pinch" => a.zoom.to < zoom
+        "reset" => a.zoom.to == 1.0
+        "background" => a.photo != NONE && old != NONE && a.photo != old
+        "filmstrip" => a.photo != NONE && a.photo != old
+        "scrub" => a.rail_center() != rail && a.photo != NONE && a.photo != old
+        "film_drag" => a.rail_center() != rail && a.photo != NONE && a.photo != old
+        "close" => a.lens.to == 0.0 && old != NONE
+        "back" => a.out.to == 0.0
+        "focus" => a.typing
+        "search1" => a.query == "k"
+        "search2" => a.query == "ky"
+        "search3" => a.query == "kyo"
+        "search4" => a.query == "kyot"
+        "search5" => a.query == "kyoto" && a.out.to == 1.0
+        "erase" => a.query == "kyot"
+        "clear" => a.query.is_empty() && a.out.to == 0.0
+        "black" => a.finish == 1
+        "holo" => a.finish == 2
+        "cobalt" => a.finish == 3
+        "ruby" => a.finish == 4
+        "ice" => a.finish == 0
+        "globe" => a.mode == .Globe
+        "place" => a.mode == .Globe && a.out.to == 1.0 && !a.shown.is_empty()
+        "city_back" => a.out.to == 0.0
+        "label_drag" => a.spin != spin && a.out.to == 0.0 && a.mode == .Globe
+        "rotate" => a.spin != spin
+        "globe_scroll" => a.spin != spin
+        "zoom_earth" => a.earth_scale > 2.5
+        "pan_earth" => a.spin != spin && a.lean_v != 0.0
+        "tilt_earth" => a.lean != zoom
+        "whole_earth" => a.earth_scale == 1.0
+        "clean" => a.mode == .Clean && a.pick != NONE
+        "choose" => a.manual && chosen != a.pick
+        "keep" => chosen != NONE && a.lib.mark[chosen] == 1
+        "toss" => a.tossed() > n
+        "best" => a.stack > stack && a.lib.mark[chosen] == 1
+        "test_delete" => n > 0 && a.under() == 20
+        "home" => a.mode == .Strip
+        "strip_zoom" => a.cam.s > scale
+        "drag" => a.cam.x != x || a.cam.y != y
+        "scroll" => a.cam.x != x
+        "dial" => a.cam.s != scale
+        "dial_press" => a.aim.s != scale
+        "escape" => a.aim.s == a.fit()
+        _ => true
+    }
+    if !ok { Native.fail(std.bytes.of_str(name)) }
+    if old != NONE && old != a.photo && a.photo != NONE && name != "swipe" &&
+       (a.other != NONE || a.slide.x != 0.0) { Native.fail(std.bytes.of_str("stale_frame")) }
+}
+
+/// Test driver: `click 100 200; type kyoto; wait 60; key 53; shot /tmp/a.png`.
+fn App.script(mut a: App, step: str) -> u64 needs { Native } {
+    let w = step.trim().split(" ")
+    if w[0] == "wait" { return arg(w, 1).to_u64() }
+    if w[0] == "steps" {
+        // Check the rendered filmstrip on every frame up to the requested key release.
+        let ids: Vec<u64> = []
+        for h in a.hits { if h.id >= 100000 { ids.push((h.id - 100000).to_u64()) } }
+        if !ids.is_empty() {
+            if a.other != NONE || a.slide.x != 0.0 { Native.fail(std.bytes.of_str("stale_frame")) }
+            let mid = ids.len() / 2
+            for j in 0..ids.len() {
+                if ids[j] != a.lib.offset(a.photo, j.to_i64() - mid.to_i64()) { Native.fail(std.bytes.of_str("strip_order")) }
+            }
+        } else if a.scanning { Native.fail(std.bytes.of_str("missing_strip")) }
+        if a.scan_count < arg(w, 1).to_u32() { return NONE }
+        return 0
+    }
+    if w[0] == "shot" { Native.shot(std.bytes.of_str(w[1])); return 1 }
+    let old = a.photo
+    let chosen = a.pick
+    let rail = a.rail_center()
+    let stack = a.stack
+    let n = a.tossed()
+    let spin = a.spin
+    let scale = a.cam.s
+    let x = a.cam.x
+    let y = a.cam.y
+    let scroll = a.scroll
+    let zoom = if a.mode == .Globe { a.lean } else { a.zoom.to }
+    let name = if w[0] == "type" { "type" } else { w[w.len() - 1].clone() }
+    Native.trace(std.bytes.of_str(name))
+    match w[0] {
+        "rightclick" => { a.take(Event { kind: 22, x: arg(w,1), y: arg(w,2) }) }
+        "move" => { a.take(Event { kind: 1, x: arg(w, 1), y: arg(w, 2) }) }
+        "click" => { a.take(Event { kind: 1, x: arg(w, 1), y: arg(w, 2) }); a.take(Event { kind: 2, x: arg(w, 1), y: arg(w, 2), a: 1 }); a.take(Event { kind: 3, x: arg(w, 1), y: arg(w, 2), a: 1 }) }
+        "drag" => { a.take(Event { kind: 2, x: arg(w, 1), y: arg(w, 2) }); a.take(Event { kind: 1, x: arg(w, 3), y: arg(w, 4), dx: arg(w, 3) - arg(w, 1), dy: arg(w, 4) - arg(w, 2) }); a.take(Event { kind: 3, x: arg(w, 3), y: arg(w, 4) }) }
+        "pinch" => { a.take(Event { kind: 5, x: a.mx, y: a.my, dx: arg(w, 1), a: 4 }) }
+        "scroll" => { a.take(Event { kind: 4, x: a.mx, y: a.my, dx: arg(w, 1), dy: arg(w, 2) }) }
+        "cmdclick" => {
+            a.take(Event { kind: 2, x: arg(w, 1), y: arg(w, 2), a: 1, mods: 2 })
+            a.take(Event { kind: 3, x: arg(w, 1), y: arg(w, 2), a: 1, mods: 2 })
+        }
+        "shift" => {
+            a.take(Event { kind: 2, x: arg(w, 1), y: arg(w, 2), a: 1, mods: 1 })
+            a.take(Event { kind: 3, x: arg(w, 1), y: arg(w, 2), a: 1, mods: 1 })
+        }
+        "button" => {
+            let id = arg(w, 1).to_u32()
+            let x0: f32 = -1.0
+            let y0: f32 = -1.0
+            for h in a.hits { if h.id == id { x0 = h.r.cx(); y0 = h.r.cy() } }
+            a.take(Event { kind: 2, x: x0, y: y0, a: 1 })
+            a.take(Event { kind: 3, x: x0, y: y0, a: 1 })
+        }
+        "cmd" => { a.take(Event { kind: 6, mods: 2, a: arg(w, 1).to_u32() }) }
+        "suggest" => {
+            a.act(30)
+        }
+        "key" => {
+            let code = arg(w, 1).to_u32()
+            a.take(Event { kind: 6, a: code })
+            a.take(Event { kind: 21, a: code })
+        }
+        "hold" => { a.take(Event { kind: 6, a: arg(w, 1).to_u32() }) }
+        "up" => { a.take(Event { kind: 21, a: arg(w, 1).to_u32() }) }
+        "type" => { let t = step.trim(); for c in t[5..t.len()].chars() { a.take(Event { kind: 7, a: c }) } }
+        "letter" => { for c in w[1].chars() { a.take(Event { kind: 7, a: c }) } }
+        "double" => { a.take(Event { kind: 2, x: arg(w, 1), y: arg(w, 2), a: 2 }); a.take(Event { kind: 3, x: arg(w, 1), y: arg(w, 2), a: 2 }) }
+        _ => {}
+    }
+    Native.handled()
+    a.verify(name, old, chosen, rail, stack, n, spin, scale, x, y, scroll, zoom)
+    1
+}
+
+fn arg(w: Vec<str>, k: u64) -> f32 { if k < w.len() { std.num.parse_f32(w[k]) ?? 0.0 } else { 0.0 } }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    provide { Native } {
+        if Native.open(1280.0, 860.0) == 0 { return 2 }
+        let a = App {}
+        a.finish = Native.finishes()
+        a.board.enabled = Native.board_style(0) == 1
+        a.palette = if a.board.enabled { magnet_palette() } else { colours(a.finish) }
+        a.wave = Vec.filled<f32>(96, 0.0)
+        a.wave_v = Vec.filled<f32>(96, 0.0)
+        a.snd = Sounds { click: wav("click.wav"), tick: wav("tick.wav"), zoom_in: wav("zoomin.wav"), zoom_out: wav("zoomout.wav"), open: wav("open.wav"), close: wav("close.wav"), drop: wav("drop.wav"), match_: wav("match.wav"), key: wav("key.wav"), keep: wav("keep.wav"), toss: wav("toss.wav"), done: wav("done.wav") }
+        let b: Vec<u8> = Vec.filled<u8>(2048, 0)
+        let k = Native.path(0, mut b).to_u64()
+        let home = std.text.from_utf8_lossy(b.view_of()[0..k])
+        a.lib.load_cities(std.sys.Fs.read_text("$home/cities.tsv") ?? "")
+        Native.lib_start()
+        let plan = env("GRAIN_SCRIPT")
+        let bench = std.num.parse_u64(env("GRAIN_BENCH")) ?? 0
+        let steps: Vec<str> = if plan.is_empty() { [] } else { plan.split(";") }
+        let at: u64 = 0
+        let hold: u64 = 30
+        let f = Frame {}
+        let ev: Vec<Event> = Vec.filled<Event>(512, Event {})
+        let times: Vec<f32> = []
+        let cpu: Vec<f32> = []
+        let stage: u64 = 0
+        while !a.quit {
+            let n = Native.poll(if a.busy || !steps.is_empty() || bench > 0 { 1 } else if a.typing { 2 } else { 0 }, mut ev, mut f).to_u64()
+            let resized = f.w != a.w || f.h != a.h
+            a.w = f.w
+            a.h = f.h
+            let viewport = a.win()
+            Native.viewport(((viewport.w - 120.0) * f.scale).to_u32(), ((viewport.h - 122.0) * f.scale).to_u32())
+            a.time = f.time
+            a.dt = if steps.is_empty() { f.dt } else { 0.0166667 }
+            if resized && !a.lib.photos.is_empty() { a.layout(); if !a.shown.is_empty() { a.columns() } }
+            for i in 0..n { let e = ev[i]; if e.kind != 8 { a.take(e) } }
+            // Selections, a drag and the filmstrip reference the current row numbers.
+            // Wait until they close before switching to a fresh catalog.
+            if a.source_update && a.state == 2 && !a.down && !a.typing && a.photo == NONE && a.out.to == 0.0 && !a.sel.active && a.sel.op == 0 && a.pending_delete.is_empty() && a.mode != .Clean && a.tossed() == 0 {
+                a.source_update = false
+                if Native.swap_sources() == 1 {
+                    let fresh = App { state: 3, w: a.w, h: a.h, time: a.time, dt: a.dt, intro: 1.0, finish: a.finish, palette: a.palette, mode: a.mode, spin: a.spin }
+                    fresh.board.enabled = a.board.enabled
+                    fresh.board.home = a.board.home
+                    fresh.lib.cities = move a.lib.cities
+                    fresh.lib.grid = move a.lib.grid
+                    fresh.wave = move a.wave
+                    fresh.wave_v = move a.wave_v
+                    fresh.snd = move a.snd
+                    a = move fresh
+                }
+            }
+            if !steps.is_empty() && a.state == 2 && a.ready == a.lib.photos.len() {
+                if hold > 0 { hold -= 1 }
+                else if at < steps.len() {
+                    while at < steps.len() {
+                        let delay = a.script(steps[at])
+                        if delay == NONE { break }
+                        at += 1
+                        hold = delay
+                        if hold > 0 { break }
+                    }
+                } else { a.quit = true }
+            }
+            a.look()
+            a.tick()
+
+            if bench > 0 && a.state == 2 && a.ready == a.lib.photos.len() {
+                stage += 1
+                if stage == 1 { let one = a.lib.photos.len(); if one == 0 { return 3 }; while a.lib.photos.len() < bench { let p = a.lib.photos[a.lib.photos.len() - one]; p.t += 31536000.0 * 8.0; a.lib.photos.push(p) }; a.lib.arrange(); a.slot_of = Vec.filled<u32>(a.lib.photos.len(), 0); a.fine_of = Vec.filled<u32>(a.lib.photos.len(), 0); a.lit = Vec.filled<u8>(a.lib.photos.len(), 0); a.wrap = one; a.layout(); a.intro = 1.0; a.ready = a.lib.photos.len() }
+                let t = stage.to_f32() / 1200.0
+                let r = a.win()
+                let z = (0.5 - 0.5 * (t * std.f32.TAU * 2.0).cos()) * 3.6
+                a.mx = r.x + r.w * (0.5 + 0.42 * (t * 21.0).sin())
+                a.my = r.y + r.h * (0.5 + 0.38 * (t * 17.0).cos())
+                a.zoom_to(a.fit() * z.exp(), a.mx, a.my, true)
+                if stage > 60 { times.push(f.dt * 1000.0); cpu.push(f.cpu_ms) }
+                if stage >= 1200 { a.quit = true }
+            }
+            a.paint()
+            Native.draw(a.list, a.sel.on, if a.sel.active || a.sel.removed { 1 } else { 0 })
+        }
+        Native.finish()
+        if bench > 0 && !times.is_empty() {
+            times.sort()
+            cpu.sort()
+            let m = times.len()
+            std.sys.Stdio.write_out("photos ${a.lib.photos.len()} frames $m\nframe ms  median ${times[m / 2]}  p95 ${times[m * 95 / 100]}  p99 ${times[m * 99 / 100]}  worst ${times[m - 1]}\nbusy ms   median ${cpu[m / 2]}  p95 ${cpu[m * 95 / 100]}\n") ?? ()
+        }
+        0
+    }
+}

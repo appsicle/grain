@@ -1,0 +1,8 @@
+Place names: GeoNames (geonames.org), CC BY 4.0
+Oxanium typeface: SIL Open Font License
+Earth color, water and relief: three-globe 2.31.0 example images (Blue Marble).
+Clouds and city lights: three.js r170 examples/textures/planets.
+intro-7.jpg   https://www.pexels.com/photo/vibrant-tokyo-night-street-scene-with-neon-lights-29356751/   https://www.pexels.com/license/
+intro-10.jpg   https://www.pexels.com/photo/people-having-fun-at-the-concert-8448582/   https://www.pexels.com/license/
+intro-15.jpg   https://www.pexels.com/photo/group-of-friends-at-the-party-18864274/   https://www.pexels.com/license/
+Plus Jakarta Sans   https://github.com/google/fonts/tree/main/ofl/plusjakartasans   SIL Open Font License 1.1 (PlusJakartaSans-OFL.txt)

@@ -1,0 +1,30 @@
+{
+  "name": "grain-launch",
+  "version": "1.0.0",
+  "description": "The Grain launch film and landing page",
+  "scripts": {
+    "preview": "node preview.mjs",
+    "studio": "remotion studio src/index.jsx",
+    "render": "bash render.sh",
+    "test": "node --check release/web/site.js && node --input-type=module --check < release/_worker.js && node --check preview.mjs",
+    "sample": "node sample.mjs && REMOTION_SAMPLE=1 bash render.sh --frames=0-11 --scale=0.5"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@fontsource-variable/inter-tight": "^6.0.0",
+    "@fontsource-variable/manrope": "^6.0.0",
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.0",
+    "@fontsource/space-mono": "^6.0.0",
+    "@remotion/bundler": "^4.0.551",
+    "@remotion/cli": "^4.0.551",
+    "@remotion/media": "^4.0.551",
+    "@remotion/renderer": "^4.0.551",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "remotion": "^4.0.551"
+  },
+  "private": true,
+  "devDependencies": {
+    "playwright": "1.58.2"
+  }
+}
