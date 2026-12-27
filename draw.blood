@@ -641,9 +641,6 @@ fn App.draw_deck(mut a: App) needs { Native } {
         a.hits.push(Hit { r: rect, id: 70 + j.to_u32() })
     }
     a.search_bar(s)
-    if a.state == 2 && !a.sel.active && a.sel.op == 0 && a.out.to == 0.0 && a.photo == NONE {
-        a.segment(Rect { x: 181.0, y: 31.0, w: 70.0, h: 30.0 }, "Magnet", 101, false, false)
-    }
     // buttons
     let kinds: [Mode; 3] = [.Strip, .Globe, .Clean]
     for i in 0..3u64 { a.gem_button(a.button(i), i, 10 + i.to_u32(), if a.mode == kinds[i] { 1.0 } else { 0.0 }, 1.0, i) }
@@ -670,6 +667,21 @@ fn App.draw_deck(mut a: App) needs { Native } {
         a.part(Rect { x: t.x + b.x - b.r, y: t.y + b.y - b.r, w: b.r * 2.0, h: b.r * 2.0 }, 0.0, 245.0, 130.0, 0.0, 1.0, 1.0)
     }
     a.put(Inst { x: t.x + 22.0, y: t.y + 5.0, w: t.w - 44.0, h: 8.0, a: 0.42, radius: 4.0, kind: 1 })
+    // Keep the return control clear of the search, selection and photo tools.
+    let exit = Rect { x: t.x + t.w - 146.0, y: t.cy() - 19.0, w: 134.0, h: 38.0 }
+    let enabled = a.sel.op == 0 && a.pending_delete.is_empty()
+    let hot = enabled && exit.has(a.mx, a.my)
+    let pressed = hot && a.grab == 94
+    let ink = if pressed { WHITE } else { DARK }
+    let alpha: f32 = if enabled { 1.0 } else { 0.48 }
+    a.put(Inst { x: exit.x - 1.0, y: exit.y, w: exit.w + 2.0, h: exit.h + 3.0, radius: 21.0, r: DARK.r, g: DARK.g, b: DARK.b, a: 0.36, kind: 1 })
+    a.glass(exit, 19.0, if pressed { DARK } else { WHITE }, if hot { 1.0 } else { 0.92 })
+    let x = exit.x + (if hot { 19.0 } else { 21.0 })
+    let y = exit.cy()
+    a.line(x + 3.0, y - 5.0, x - 2.0, y, 1.25, ink, alpha, ink, alpha)
+    a.line(x - 2.0, y, x + 3.0, y + 5.0, 1.25, ink, alpha, ink, alpha)
+    let _ = a.say("Exit Classic", exit.cx() + 8.0, y, 14.5, 700.0, ink, alpha, 0.5)
+    if enabled { a.hits.push(Hit { r: exit, id: 94 }) }
     // dial
     let d = a.dial_at()
     let turn = a.angle / 0.1745329
@@ -769,7 +781,7 @@ pub fn App.paint(mut a: App) needs { Native } {
     a.draw_tools()
 }
 
-/// Segment controls live inside the chrome search recess. The reservoir stays clear.
+/// Segment controls live inside the chrome search recess.
 fn App.segment(mut a: App, r: Rect, label: str, id: u32, selected: bool, danger: bool) needs { Native } {
     let hot = r.has(a.mx,a.my)
     let c = if danger { if a.finish == 0 || a.board.enabled { Rgb { r: 0.71, g: 0.025, b: 0.21 } } else { Rgb { r: 1.0, g: 0.47, b: 0.63 } } } else { a.palette.ink }

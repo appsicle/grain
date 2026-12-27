@@ -232,18 +232,19 @@ pub fn App.board_ticket(a: App) -> Rect {
 }
 
 pub fn App.board_action(mut a: App, id: u32) needs { Native } {
-    if id == 101 {
-        a.board.enabled = Native.board_style(if a.board.enabled { 2 } else { 1 }) == 1
-        a.palette = if a.board.enabled { magnet_palette() } else { colours(a.finish) }
-        a.go(.Strip)
-        a.board.home = true
-        if a.board.enabled { a.rebuild_boards() }
-        return
-    }
-    if id == 94 || id == 95 {
-        a.go(.Strip)
-        a.board.home = id == 94
+    if id == 94 || id == 95 || id == 101 {
+        if a.down || a.sel.op != 0 || !a.pending_delete.is_empty() { return }
+        // A layout switch has no matching thumbnail to animate back into.
+        let ready = a.state == 2 && !a.lib.photos.is_empty()
+        if ready { a.go(.Strip); a.reset_overlay() }
+        let magnet = id != 101
+        a.board.home = id != 95
         a.board.group = false
+        if magnet != a.board.enabled {
+            a.board.enabled = Native.board_style(if magnet { 1 } else { 2 }) == 1
+            a.palette = if a.board.enabled { magnet_palette() } else { colours(a.finish) }
+            if ready && a.board.enabled { a.rebuild_boards() }
+        }
         a.plan_dirty = true
         a.board.reveal = Spring { to: 1.0, k: 370.0, z: 0.94 }
         return

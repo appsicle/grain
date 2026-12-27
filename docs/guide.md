@@ -17,7 +17,7 @@ Open Sources on the Magnet board or press ⌘, from any view. Pick one or more s
 - Magnet opens on your last board. Drag prints to rearrange them. Click to open a print, or right-click to flip it over for its date, location when available, and dimensions. Click again to turn it face up.
 - Use the bottom arrows to switch places. The ticket or place name opens the entire set. Reset restores that board’s layout. Arrangements stay on this Mac and leave your Photos library alone.
 - ⌘-click one to six items, then choose Pin to board to replace My prints. On a board, ⌘A selects only its visible prints. The Library button opens the full strip.
-- Classic brings back the original layout and its five color finishes. Choose Magnet to switch back. Grain remembers the layout you choose.
+- Classic brings back the original layout and its five color finishes. Click **Exit Classic** at the bottom right or press **⌘1** (View → Show Magnet) to return to Magnet. Grain remembers the layout you choose.
 - Click the strip to open a section. Click any visible photo to open it, including photos around an open shot. Drag or scroll the filmstrip to reach other dates. Double-click or pinch to zoom.
 - Click a photo or video to set your spot. Hold Left or Right to move through the entire filmstrip and loop around either end. Release to settle on a sharp photo or play the video. Up and Down move by a row.
 - In a new search, album or place, Right starts at the first item and Left at the last. Browsing past the results keeps that grid available when you close the viewer. Browsing past a date section brings the next section into view. Moving around never changes your bulk selection.

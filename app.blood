@@ -568,6 +568,17 @@ fn App.switch_photo(mut a: App, next: u64, by: i64, swipe: bool) needs { Native 
 
 // ---------- modes
 
+pub fn App.reset_overlay(mut a: App) {
+    a.out = Spring { k: 46.0, z: 1.05 }
+    a.lens = Spring {}
+    a.photo = NONE
+    a.other = NONE
+    a.query = ""
+    a.fling = 0.0
+    a.hover = NONE
+    a.grid_focus = NONE
+}
+
 pub fn App.go(mut a: App, m: Mode) needs { Native } {
     a.end_hold(false)
     a.plan_dirty = true
@@ -577,15 +588,7 @@ pub fn App.go(mut a: App, m: Mode) needs { Native } {
     a.deselect()
     a.album = false
     if a.photo != NONE { a.leave() }
-    if m != a.mode {
-        a.out = Spring { k: 46.0, z: 1.05 }
-        a.lens = Spring {}
-        a.photo = NONE
-        a.other = NONE
-        a.query = ""
-        a.fling = 0.0
-        a.hover = NONE
-    }
+    if m != a.mode { a.reset_overlay() }
     a.typing = false
     if m == .Clean {
         a.lib.find_stacks()

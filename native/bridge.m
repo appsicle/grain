@@ -270,6 +270,10 @@ void gr_settings(void);
 @end
 @implementation GrApp
 - (void)showSources:(id)sender {gr_settings();}
+- (void)showMagnet:(id)sender {
+  push((GrEvent){EvKey, 2, 18}); // Command-1
+  wake();
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {
   push((GrEvent){EvQuit});
   wake();
@@ -407,6 +411,11 @@ uint32_t gr_open(float w, float h) {
     [m addItemWithTitle:@"Hide Grain" action:@selector(hide:) keyEquivalent:@"h"];
     [m addItemWithTitle:@"Quit Grain" action:@selector(terminate:) keyEquivalent:@"q"];
     i.submenu = m;
+    NSMenuItem *viewItem = [NSMenuItem new];
+    [bar addItem:viewItem];
+    NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:@"View"];
+    [viewMenu addItemWithTitle:@"Show Magnet" action:@selector(showMagnet:) keyEquivalent:@"1"].target = gApp;
+    viewItem.submenu = viewMenu;
     NSMenuItem *wi = [NSMenuItem new];
     [bar addItem:wi];
     NSMenu *wm = [[NSMenu alloc] initWithTitle:@"Window"];

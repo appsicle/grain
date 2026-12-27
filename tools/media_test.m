@@ -88,6 +88,8 @@ int main(void) {
     [gWin sendEvent:arrow(NSEventTypeKeyDown, YES)];
     [gWin sendEvent:arrow(NSEventTypeKeyUp, NO)];
     assert(gW == 2 && gQ[0].kind == EvKey && gQ[1].kind == 21 && gQ[1].a == 124);
+    [[GrApp new] showMagnet:nil];
+    assert(gW == 3 && gQ[2].kind == EvKey && gQ[2].mods == 2 && gQ[2].a == 18);
 
     FakeManager *manager = [FakeManager new];
     gIM = (id)manager;

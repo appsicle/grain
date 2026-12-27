@@ -316,6 +316,7 @@ fn App.key(mut a: App, e: Event) needs { Native } {
         return
     }
     if a.held_key != 0 || a.scanning { a.end_hold(true) }
+    if e.mods & 2 != 0 && code == 18 { a.board_action(94); return }
     if code == 53 && a.sel.active { a.deselect(); return }
     if e.mods & 2 != 0 && code == 0 { if a.photo != NONE { a.leave() }; a.select_all(); return }
     if a.sel.active && code == 51 { a.submit(5); return }
@@ -457,7 +458,10 @@ fn App.verify(a: App, name: str, old: u64, chosen: u64, rail: u64, stack: u64, n
         "board_second" => a.on_board() && a.board.page == 1
         "board_ticket" => a.board.group && a.out.to == 1.0 && a.shown.len() == a.board.sheets[a.board.page].items.len()
         "board_select" => a.sel.active && a.sel.count == 1
-        "board_pin" => a.board.custom && a.board.page == 0 && a.board.prints.len() == 1 && !a.sel.active
+        "board_pin" => a.on_board() && a.board.custom && a.board.page == 0 && a.board.prints.len() == 1 && !a.sel.active && a.query.is_empty() && a.out.x == 0.0
+        "classic_grid" => !a.board.enabled && a.out.to == 1.0 && !a.shown.is_empty()
+        "classic_photo" => !a.board.enabled && a.photo != NONE && a.lens.to == 1.0
+        "classic_clean" => !a.board.enabled && a.mode == .Clean
         "board_library" => a.board.enabled && !a.board.home && a.mode == .Strip
         "board_classic" => !a.board.enabled
         "launch_first" => a.photo == 0
