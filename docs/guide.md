@@ -2,6 +2,12 @@
 
 A photo and video organizer for macOS 15 and up. Built in Blood 0.0.24 with Metal, PhotoKit, Vision and Core Text.
 
+## Updates
+
+Choose **Grain → About Grain** to see your version. If you have 0.9.3 or earlier, finish any Clean Up picks, quit Grain and replace the app in Applications with the [latest download](https://getgrain.pages.dev/).
+
+Starting with 0.9.4, the Mac release checks for a signed update once a day while Grain is open. You choose when to download and restart. The check sends no library content. Turn off **Grain → Automatically Check for Updates** to check manually with **Grain → Check for Updates…**. Local development builds skip the updater.
+
 ## Sources
 
 Open Sources on the Magnet board or press ⌘, from any view. Pick one or more sources and click Open Grain. You can remove a link later without changing any originals.

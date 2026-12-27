@@ -26,13 +26,14 @@ manifest={}
 for f in sorted(web.rglob('*')):
  if f.is_dir():continue
  suffix=f.suffix[1:]
- assert not f.is_symlink() and f.stat().st_size<25*1024**2 and suffix in {'dmg','mp4','webp','jpg','css','woff2','html','svg','txt','js','png'},f.name
+ assert not f.is_symlink() and f.stat().st_size<25*1024**2 and suffix in {'dmg','mp4','webp','jpg','css','woff2','html','svg','txt','js','png','xml'},f.name
  name='/'+f.relative_to(web).as_posix()
  key=blake3(base64.b64encode(f.read_bytes())+suffix.encode()).hexdigest()[:32]
  files[key]=f
  manifest[name]=key
 if '--stage' not in sys.argv:
- assert all(k in manifest for k in ['/index.html','/grain.mp4','/Grain-0.9.dmg','/style.css','/site.js','/grain-icon.png'])
+ assert all(k in manifest for k in ['/index.html','/grain.mp4','/Grain-0.9.dmg','/style.css','/site.js','/grain-icon.png','/appcast.xml'])
+ subprocess.run([sys.executable,'check_update.py',*sys.argv[1:]],check=True)
  assert (web/'index.html').read_text().count('href="Grain-0.9.dmg"')==2
  assert Path('build/checked.sha256').is_file()
  subprocess.run(['sha256sum','-c','build/checked.sha256'],check=True)

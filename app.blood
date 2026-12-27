@@ -138,6 +138,7 @@ pub struct App {
     rise: Spring = Spring { k: 60.0, z: 0.9 }
     // clean up
     pending_delete: Vec<u32> = []
+    reviewed: bool = false
     stack: u64 = 0
     pick: u64 = 0
     flights: Vec<Flight> = []
@@ -637,6 +638,13 @@ pub fn App.next_shot(mut a: App) needs { Native } {
     a.pick = NONE
 }
 
+/// Avoid scanning the roll for outstanding Clean Up picks on every frame.
+pub fn App.restart_state(a: App) -> u32 {
+    if a.sel.op != 0 || !a.pending_delete.is_empty() { return 2 }
+    if a.reviewed || a.sel.count > 0 { return 1 }
+    0
+}
+
 pub fn App.tossed(a: App) -> u64 { let n: u64 = 0; for m in a.lib.mark { if m == 2 { n += 1 } }; n }
 
 pub fn App.stage(a: App) -> Rect {
@@ -652,6 +660,7 @@ pub fn App.decide(mut a: App, toss: bool) needs { Native } {
     if a.pick == NONE { return }
     if !toss { a.learn_choice() }
     a.lib.mark[a.pick] = if toss { 2 } else { 1 }
+    a.reviewed = true
     a.flights.push(Flight { i: a.pick, from: a.stage(), toss })
     a.play(if toss { a.snd.toss } else { a.snd.keep }, 0.6, 1.0)
     a.next_shot()
@@ -670,6 +679,7 @@ pub fn App.keep_best(mut a: App) needs { Native } {
     if a.suggested == NONE && !a.manual { return }
     a.learn_choice()
     let best = a.pick
+    a.reviewed = true
     let r = a.stage()
     for i in s.from..s.from + s.n {
         if a.lib.mark[i] != 0 { continue }

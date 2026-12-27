@@ -11,9 +11,11 @@ printf '%s  build/%s\n' "$1" "$name" | sha256sum -c -
 test "$(stat -c%s "build/$name")" -lt 26214400
 test "$(grep -o 'href="Grain-0.9.dmg"' index.template.html | wc -l)" = 2
 cp "build/$name" "web/$name"
+cp build/appcast.xml web/appcast.xml
+python3 check_update.py
 cp index.template.html web/index.html
 if [ -f web/Grain-0.9.zip ]; then
   mv web/Grain-0.9.zip "build/previous-$(sha256sum web/Grain-0.9.zip | cut -c1-12).zip"
 fi
-sha256sum "web/$name" >build/checked.sha256
+sha256sum "web/$name" web/appcast.xml >build/checked.sha256
 (cd web && sha256sum "$name" >SHA256.txt)

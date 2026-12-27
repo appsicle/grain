@@ -9,6 +9,7 @@
 #include <mach/mach_time.h>
 #include <stdatomic.h>
 #include "bridge.h"
+#include "updates.m"
 
 // ---------- events
 #define QN 4096
@@ -413,7 +414,11 @@ uint32_t gr_open(float w, float h) {
     NSMenu *bar = [NSMenu new], *m = [NSMenu new];
     NSMenuItem *i = [NSMenuItem new];
     [bar addItem:i];
+    [m addItemWithTitle:@"About Grain" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    grUpdates = [GRUpdates new];
+    [grUpdates installInMenu:m];
     [m addItemWithTitle:@"Sources…" action:@selector(showSources:) keyEquivalent:@","].target = gApp;
+    [m addItem:NSMenuItem.separatorItem];
     [m addItemWithTitle:@"Hide Grain" action:@selector(hide:) keyEquivalent:@"h"];
     [m addItemWithTitle:@"Quit Grain" action:@selector(terminate:) keyEquivalent:@"q"];
     i.submenu = m;
@@ -539,8 +544,9 @@ uint32_t gr_open(float w, float h) {
   }
 }
 // Wait for the next frame. `animate` keeps the display link rate; otherwise sleep until something happens.
-uint32_t gr_poll(uint32_t animate, GrEvent *ev, size_t cap, GrFrame *f) {
+uint32_t gr_poll(uint32_t animate, uint32_t restart, GrEvent *ev, size_t cap, GrFrame *f) {
   @autoreleasepool {
+    grRestartState = restart;
     gCpu = (float)((now() - gBusy0) * 1000);
     // Wait for the display *before* sampling input, so a redraw uses the
     // freshest pointer position instead of queuing behind two stale frames.

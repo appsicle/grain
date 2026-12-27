@@ -4,3 +4,4 @@ soundfile
 Pillow
 requests
 blake3
+cryptography>=44

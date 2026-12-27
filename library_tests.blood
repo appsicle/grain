@@ -1,5 +1,20 @@
 namespace grain
 
+test "updating protects picks and never interrupts an edit" {
+    let a = App {}
+    assert a.restart_state() == 0
+    a.sel.count = 2
+    assert a.restart_state() == 1
+    a.sel.count = 0
+    a.reviewed = true
+    assert a.restart_state() == 1
+    a.sel.op = 1
+    assert a.restart_state() == 2
+    a.sel.op = 0
+    a.pending_delete.push(3)
+    assert a.restart_state() == 2
+}
+
 test "days become calendar dates" {
     let d = date_of(20417)
     assert d.y == 2025 && d.m == 11 && d.d == 25

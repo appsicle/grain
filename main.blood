@@ -699,7 +699,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let cpu: Vec<f32> = []
         let stage: u64 = 0
         while !a.quit {
-            let n = Native.poll(if a.busy || !steps.is_empty() || bench > 0 { 1 } else if a.typing { 2 } else { 0 }, mut ev, mut f).to_u64()
+            let n = Native.poll(if a.busy || !steps.is_empty() || bench > 0 { 1 } else if a.typing { 2 } else { 0 }, a.restart_state(), mut ev, mut f).to_u64()
             let resized = f.w != a.w || f.h != a.h
             a.w = f.w
             a.h = f.h

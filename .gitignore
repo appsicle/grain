@@ -15,6 +15,9 @@ __pycache__/
 *.pyc
 .venv/
 .dmg-venv/
+.sparkle/
+.release/
+/.check-installer.*/
 /dmg[0-9]*/
 /check-installer.*/
 out/
@@ -30,6 +33,7 @@ launch/release/web/media/strip/
 launch/release/web/grain.mp4
 launch/release/web/share.jpg
 launch/release/web/SHA256.txt
+launch/release/web/appcast.xml
 launch/release/web/credits.txt
 launch/capture/work/
 launch/capture/parallax/

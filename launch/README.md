@@ -44,4 +44,6 @@ The [capture tools](capture) include the sample catalog generator, camera moves,
 
 The preview is separate from production. Replace the canonical URLs in `release/index.template.html`, supply the licensed media under `release/web`, and put your verified installer in `release/build`. Run `bash capture/pack-media.sh` for individual previews. The combined demo reel must match the chapter starts in `release/web/site.js`. Supply the final `grain.mp4`, poster, share image and credits.
 
-The publishing tools use GNU coreutils, Python and the Cloudflare cf CLI. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `GRAIN_PAGES_PROJECT` for your own Pages project. Keep the token in your environment. From `release/` run `./package-public.sh <verified-sha256>`, then `python publish.py` for a preview. Run `python verify.py --preview` when it is ready. Use `python publish.py --live` only to publish, followed by `python verify.py`.
+The publishing tools use GNU coreutils, the Python packages in [requirements.txt](requirements.txt) and the Cloudflare cf CLI. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `GRAIN_PAGES_PROJECT` for your own Pages project. Keep the token in your environment.
+
+Copy the final DMG and signed `appcast.xml` from [Mac packaging](../dmg/README.md) into `release/build/`. From `release/` run `./package-public.sh <verified-sha256>`, then `python publish.py` for a preview. Run `python verify.py --preview` when it is ready. Publish the GitHub release before running `python publish.py --live`, then run `python verify.py`.

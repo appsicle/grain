@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 disk="$1"
-tmp=$(mktemp -d "$PWD/check-installer.XXXXXX")
+tmp=$(mktemp -d "$PWD/.check-installer.XXXXXX")
 volume="$tmp/disk"
 mkdir "$volume" "$tmp/Applications"
 trap 'if [ -L "$volume/Applications" ]; then hdiutil detach "$volume"; fi' EXIT
@@ -30,14 +30,21 @@ with DSStore.open(str(root/'.DS_Store'),'r') as db:
     assert tuple(db['Grain.app']['Iloc'])==(148,184)
     assert tuple(db['Applications']['Iloc'])==(472,184)
 info=plistlib.loads((root/'Grain.app/Contents/Info.plist').read_bytes())
-assert info['CFBundleIdentifier']=='com.albertzhang.grain' and info['CFBundleVersion']=='18'
+assert info==plistlib.loads(Path('Info.plist').read_bytes())
+assert info['CFBundleIdentifier']=='com.albertzhang.grain'
+assert info['SURequireSignedFeed'] and info['SURequireFeedBundleIdentifier']
+assert info['SUVerifyUpdateBeforeExtraction'] and not info['SUAllowsAutomaticUpdates']
+framework=root/'Grain.app/Contents/Frameworks/Sparkle.framework'
+for f in ('Sparkle','Autoupdate','Updater.app/Contents/MacOS/Updater'):
+    assert (framework/f).is_file()
 print(info['CFBundleShortVersionString'], 'build', info['CFBundleVersion'])
 PY
 app="$tmp/Applications/Grain.app"
 ditto "$volume/Grain.app" "$app"
 hdiutil detach "$volume"
 trap - EXIT
-cmp "$app/Contents/Resources/Grain.icns" dmg18/Grain.app/Contents/Resources/Grain.icns
+build=$(plutil -extract CFBundleVersion raw Info.plist)
+cmp "$app/Contents/Resources/Grain.icns" ".release/$build/Grain.app/Contents/Resources/Grain.icns"
 codesign --verify --deep --strict --verbose=2 "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=4 "$app"
