@@ -144,6 +144,9 @@ static void prepareClip(GrMedia *job) {
       }
       // Prepare a paused first frame. No speculative clip is attached or played.
       AVPlayerView *v = [[AVPlayerView alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];
+      v.wantsLayer = YES;
+      v.layer.cornerRadius = 10;
+      v.layer.masksToBounds = YES;
       v.controlsStyle = AVPlayerViewControlsStyleFloating;
       v.player = [AVPlayer playerWithPlayerItem:item];
       v.player.muted = YES;

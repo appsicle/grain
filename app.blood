@@ -179,9 +179,58 @@ pub fn rnd(n: f32) -> f32 { let s = (n * 127.1 + 3.7).sin() * 43758.547; s - s.f
 pub fn ease(t: f32) -> f32 { let x = std.f32.clamp(t, 0.0, 1.0); x * x * (3.0 - 2.0 * x) }
 pub fn soft(t: f32) -> f32 { let x = 1.0 - std.f32.clamp(t, 0.0, 1.0); 1.0 - x * x * x }
 
-pub fn App.win(a: App) -> Rect { Rect { x: 28.0, y: 82.0, w: a.w - 56.0, h: a.h - 208.0 } }
-pub fn App.slot(a: App) -> Rect { Rect { x: 262.0, y: 28.0, w: a.w - 302.0, h: 36.0 } }
+pub fn App.bottom_inset(a: App) -> f32 { if a.board.enabled { 84.0 } else { 126.0 } }
+pub fn App.win(a: App) -> Rect { Rect { x: 28.0, y: 82.0, w: a.w - 56.0, h: a.h - 82.0 - a.bottom_inset() } }
+
+/// Search and bulk actions share the same space between the brand and the last button.
+pub fn App.header_action(a: App) -> Rect {
+    if a.board.enabled { return Rect { x: a.w - 134.0, y: 18.0, w: 112.0, h: 38.0 } }
+    Rect { x: 181.0, y: 31.0, w: 70.0, h: 30.0 }
+}
+
+pub fn App.slot(a: App) -> Rect {
+    if !a.board.enabled { return Rect { x: 262.0, y: 28.0, w: a.w - 434.0, h: 36.0 } }
+    let last = a.header_action()
+    let right = if a.sel.op == 0 { last.x - 14.0 } else { last.x + last.w }
+    Rect { x: 190.0, y: last.y, w: right - 190.0, h: last.h }
+}
+
+/// The header, media and thumbnail rail are separate rows. AVKit draws above Metal.
+pub fn App.viewer_row(a: App) -> Rect {
+    let r = a.win()
+    Rect { x: r.x + 32.0, y: r.y + 10.0, w: r.w - 64.0, h: 36.0 }
+}
+pub fn App.rail_top(a: App) -> f32 { a.h - a.bottom_inset() - 72.0 }
+pub fn App.media_area(a: App) -> Rect {
+    let row = a.viewer_row()
+    let top = row.y + row.h + 18.0
+    Rect { x: row.x, y: top, w: row.w, h: a.rail_top() - top - 18.0 }
+}
+pub fn App.viewer_close(a: App) -> Rect {
+    let row = a.viewer_row()
+    let w: f32 = if a.board.enabled { 86.0 } else { row.h }
+    Rect { x: row.x + row.w - w, y: row.y, w, h: row.h }
+}
+pub fn App.viewer_play(a: App) -> Rect {
+    let close = a.viewer_close()
+    Rect { x: close.x - 100.0, y: close.y, w: 90.0, h: close.h }
+}
+
+pub fn App.player_frame(a: App, current: Rect, fitted: Rect) -> Rect {
+    let area = a.media_area()
+    let scale = std.f32.clamp((current.w / fitted.w).min(current.h / fitted.h),0.01,1.0)
+    let w = fitted.w * scale
+    let h = fitted.h * scale
+    let x = std.f32.clamp(current.cx() - w * 0.5,area.x,area.x + (area.w - w).max(0.0))
+    let y = std.f32.clamp(current.cy() - h * 0.5,area.y,area.y + (area.h - h).max(0.0))
+    Rect { x, y, w, h }
+}
 pub fn App.tank(a: App) -> Rect { Rect { x: 234.0, y: a.h - 92.0, w: a.w - 396.0, h: 62.0 } }
+pub fn App.classic_exit(a: App) -> Rect {
+    let t = a.tank()
+    Rect { x:t.x + t.w - 146.0, y:t.cy() - 19.0, w:134.0, h:38.0 }
+}
+pub fn App.bead_limit(a: App) -> f32 { a.classic_exit().x - a.tank().x - 8.0 }
 pub fn App.dial_at(a: App) -> Rect { Rect { x: a.w - 128.0, y: a.h - 105.0, w: 88.0, h: 88.0 } }
 pub fn App.button(a: App, i: u64) -> Rect { Rect { x: 36.0 + i.to_f32() * 55.0, y: a.h - 88.0, w: 54.0, h: 54.0 } }
 pub fn App.gem(a: App, i: u64) -> Rect { Rect { x: 38.0 + i.to_f32() * 22.0, y: 38.0, w: 16.0, h: 16.0 } }
@@ -193,7 +242,7 @@ pub fn App.play(a: App, id: u32, gain: f32, rate: f32) needs { Native } {
 }
 
 pub fn App.show_suggestions(a: App) -> bool {
-    a.state == 2 && a.typing && a.query.is_empty() && !a.lib.photos.is_empty() && !a.sel.active && a.sel.op == 0
+    a.state == 2 && a.typing && a.query.is_empty() && !a.lib.photos.is_empty() && !a.sel.active && a.sel.op == 0 && a.photo == NONE && a.out.to == 0.0
 }
 
 pub fn App.suggestions(a: App) -> Vec<str> {
@@ -440,12 +489,12 @@ pub fn App.home_rect(a: App, i: u64) -> Rect {
 }
 
 pub fn App.framed(a: App, i: u64) -> Rect {
-    let r = a.win()
+    let r = a.media_area()
     let p = a.lib.photos[i]
-    let k = ((r.w - 120.0) / p.w.to_f32().max(1.0)).min((r.h - 122.0) / p.h.to_f32().max(1.0))
+    let k = (r.w / p.w.to_f32().max(1.0)).min(r.h / p.h.to_f32().max(1.0))
     let w = p.w.to_f32().max(1.0) * k
     let h = p.h.to_f32().max(1.0) * k
-    Rect { x: r.cx() - w * 0.5, y: r.y + (r.h - 34.0 - h) * 0.5, w, h }
+    Rect { x: r.cx() - w * 0.5, y: r.cy() - h * 0.5, w, h }
 }
 
 pub fn App.view(mut a: App, i: u64) needs { Native } {
@@ -650,10 +699,10 @@ pub fn App.tossed(a: App) -> u64 { let n: u64 = 0; for m in a.lib.mark { if m ==
 pub fn App.stage(a: App) -> Rect {
     let r = a.win()
     let p = if a.pick == NONE { Asset { w: 4, h: 3 } } else { a.lib.photos[a.pick] }
-    let k = ((r.w - 360.0) / p.w.to_f32().max(1.0)).min((r.h - 200.0) / p.h.to_f32().max(1.0))
+    let k = ((r.w - 360.0) / p.w.to_f32().max(1.0)).min((r.h - 222.0) / p.h.to_f32().max(1.0))
     let w = p.w.to_f32().max(1.0) * k
     let h = p.h.to_f32().max(1.0) * k
-    Rect { x: r.cx() - w * 0.5, y: r.y + 58.0 + (r.h - 200.0 - h) * 0.5, w, h }
+    Rect { x: r.cx() - w * 0.5, y: r.y + 68.0 + (r.h - 222.0 - h) * 0.5, w, h }
 }
 
 pub fn App.decide(mut a: App, toss: bool) needs { Native } {
@@ -697,13 +746,13 @@ pub fn App.drop(mut a: App, where: f32, y: f32) {
     if a.board.enabled { return }
     a.calm = 0.0
     if a.beads.len() > 40 { let first: Vec<Bead> = []; for k in 1..a.beads.len() { first.push(a.beads[k]) }; a.beads = move first }
-    let t = a.tank()
-    a.beads.push(Bead { x: 34.0 + where * (t.w - 68.0), y: y - 12.0, vx: (rnd(a.time.to_f32() * 3.0 + where) - 0.5) * 60.0, vy: 90.0, r: 12.0 + rnd(where * 31.0) * 3.5 })
+    a.beads.push(Bead { x: 34.0 + where * (a.bead_limit() - 68.0), y: y - 12.0, vx: (rnd(a.time.to_f32() * 3.0 + where) - 0.5) * 60.0, vy: 90.0, r: 12.0 + rnd(where * 31.0) * 3.5 })
 }
 
 pub fn App.step_tank(mut a: App) needs { Native } {
     if a.calm >= 0.4 && a.slosh.abs() < 0.01 { return }
     let t = a.tank()
+    let limit = a.bead_limit()
     let top = t.h * 0.26
     a.slosh *= (0.0 - a.dt * 6.5).exp()
     let steps = std.f32.clamp((a.dt * 240.0).round(), 1.0, 8.0).to_u64()
@@ -737,7 +786,7 @@ pub fn App.step_tank(mut a: App) needs { Native } {
             p.y += p.vy * d
             if p.y > t.h - p.r - 3.0 { p.y = t.h - p.r - 3.0; p.vy *= -0.28; p.vx *= 1.0 - 2.2 * d }
             let half = t.h * 0.5
-            let end = if p.x < half { half } else if p.x > t.w - half { t.w - half } else { p.x }
+            let end = if p.x < half { half } else if p.x > limit - half { limit - half } else { p.x }
             let dx = p.x - end
             let dy = p.y - half
             let m = (dx * dx + dy * dy).sqrt()

@@ -243,6 +243,7 @@ pub fn App.board_action(mut a: App, id: u32) needs { Native } {
         if magnet != a.board.enabled {
             a.board.enabled = Native.board_style(if magnet { 1 } else { 2 }) == 1
             a.palette = if a.board.enabled { magnet_palette() } else { colours(a.finish) }
+            if ready { a.layout() }
             if ready && a.board.enabled { a.rebuild_boards() }
         }
         a.plan_dirty = true

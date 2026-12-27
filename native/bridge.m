@@ -481,6 +481,13 @@ uint32_t gr_open(float w, float h) {
     NSRect vis = NSScreen.mainScreen.visibleFrame;
     w = MIN(w, vis.size.width - 20);
     h = MIN(h, vis.size.height - 20);
+    int sampleWidth, sampleHeight;
+    BOOL sampleSize = getenv("GRAIN_DEV") && getenv("GRAIN_SHOT") && getenv("GRAIN_SIZE") &&
+        sscanf(getenv("GRAIN_SIZE"), "%dx%d", &sampleWidth, &sampleHeight) == 2;
+    if (sampleSize) {
+      w = MIN(2400, MAX(860, sampleWidth));
+      h = MIN(1600, MAX(600, sampleHeight));
+    }
     gWin = [[GrWin alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
                                     styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable |
                                               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskClosable
@@ -500,7 +507,8 @@ uint32_t gr_open(float w, float h) {
     [gWin makeFirstResponder:gView];
     [gView setFrameSize:NSMakeSize(w, h)];
     [gWin center];
-    [gWin setFrameAutosaveName:(getenv("GRAIN_DEV") ? @"grain-test" : @"grain")];
+    if (!sampleSize)
+      [gWin setFrameAutosaveName:(getenv("GRAIN_DEV") ? @"grain-test" : @"grain")];
     gSmall = sheet(2);
     gMid = sheet(4);
     gHi = sheet(2);
@@ -603,7 +611,7 @@ void gr_loupe(float x, float y, float r) {
 }
 static void flushRequests(void);
 static void releaseUnusedSlots(uint32_t visible);
-void gr_draw(const GrInst *in, size_t n, const uint8_t *mask, size_t count, uint32_t selecting) {
+void gr_draw(const GrInst *in, size_t n, const uint8_t *mask, size_t count, uint32_t selecting, float bottom) {
   @autoreleasepool {
     if (!n)
       return;
@@ -669,12 +677,14 @@ void gr_draw(const GrInst *in, size_t n, const uint8_t *mask, size_t count, uint
     id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:p];
     struct {
       float vx, vy, t, s, l[4];
-      uint32_t overviewEdge, padding[3];
+      uint32_t overviewEdge;
+      float bottom;
+      uint32_t padding[2];
     } u = {gView.bounds.size.width,
            gView.bounds.size.height,
            (float)(now() - gStart),
            gLayer.contentsScale,
-           {gLoupe[0], gLoupe[1], gLoupe[2], count ? (float)n : 0}, gOverviewEdge};
+           {gLoupe[0], gLoupe[1], gLoupe[2], count ? (float)n : 0}, gOverviewEdge, bottom};
     [r setRenderPipelineState:gPSO];
     [r setVertexBuffer:gBuf[gBufI] offset:0 atIndex:0];
     [r setFragmentBuffer:gBuf[gBufI] offset:0 atIndex:0];

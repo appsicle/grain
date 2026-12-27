@@ -524,3 +524,43 @@ test "sources share one timeline and combine with dates, places and videos" {
     assert l.search("local google").is_empty()
     assert l.search("singapore").len() == 6
 }
+
+test "playback stays between the controls and filmstrip even as clips slide in" {
+    let a = App {}
+    a.lib = shelf()
+    let widths: Vec<f32> = [860.0,1024.0,1280.0,1728.0,2048.0]
+    let heights: Vec<f32> = [600.0,800.0,1024.0,1440.0]
+    for mode in 0..2u64 {
+        a.board.enabled = mode == 1
+        for width in widths {
+            a.w = width
+            let action = a.header_action()
+            let bar = a.slot()
+            assert action.cy() == bar.cy()
+            if a.board.enabled { assert bar.x + bar.w + 14.0 <= action.x }
+            else { assert action.x + action.w + 10.0 <= bar.x }
+            for height in heights {
+                a.h = height
+                let row = a.viewer_row()
+                let play = a.viewer_play()
+                let close = a.viewer_close()
+                assert play.cy() == row.cy() && close.cy() == row.cy()
+                assert play.x + play.w + 10.0 <= close.x && close.x + close.w <= row.x + row.w
+                assert row.x + 158.0 + 12.0 < row.cx() && play.x > row.cx() + 12.0
+                let area = a.media_area()
+                assert area.y >= row.y + row.h + 18.0 && area.y + area.h + 18.0 <= a.rail_top()
+                for direction in 0..2u64 {
+                    a.lib.photos[0].w = if direction == 0 { 1920 } else { 1080 }
+                    a.lib.photos[0].h = if direction == 0 { 1080 } else { 1920 }
+                    let fit = a.framed(0)
+                    let frames: Vec<Rect> = [fit, Rect { x: -100.0, y: -100.0, w: 140.0, h: 140.0 }, Rect { x: width, y: height, w: width, h: height }]
+                    for frame in frames {
+                        let box = a.player_frame(frame,fit)
+                        assert box.x >= area.x && box.y >= area.y && box.w > 0.0 && box.h > 0.0
+                        assert box.x + box.w <= area.x + area.w + 0.01 && box.y + box.h <= area.y + area.h + 0.01
+                    }
+                }
+            }
+        }
+    }
+}

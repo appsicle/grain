@@ -40,7 +40,7 @@ pub extern service Native {
     fn best(first: u32, marks: [u8]) -> u32 = "gr_best"
     fn prefer(first: u32, keep: u32, over: u32) = "gr_prefer"
     fn poll(animate: u32, restart: u32, mut ev: [Event], mut f: Frame) -> u32 = "gr_poll"
-    fn draw(list: [Inst], selection: [u8], selecting: u32) = "gr_draw"
+    fn draw(list: [Inst], selection: [u8], selecting: u32, bottom: f32) = "gr_draw"
     fn loupe(x: f32, y: f32, r: f32) = "gr_loupe"
     fn shot(path: [u8]) = "gr_shot"
     fn window(op: u32) = "gr_window"

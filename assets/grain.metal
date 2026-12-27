@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 struct Inst { float4 rect, uv, tint; float radius, mix, fx; uint kind; };
-struct Uni { float2 view; float time, scale; float4 loupe; uint overviewEdge; };
+struct Uni { float2 view; float time, scale; float4 loupe; uint overviewEdge; float bottom; };
 struct V { float4 pos [[position]]; float2 p; float2 uv; float2 px; uint id [[flat]]; };
 constant float2 Q[6] = { {0,0},{1,0},{0,1},{1,0},{1,1},{0,1} };
 vertex V vs(uint v [[vertex_id]], uint i [[instance_id]], const device Inst *I [[buffer(0)]], constant Uni &U [[buffer(1)]]) {
@@ -42,7 +42,7 @@ static float4 gridPixel(V v, Inst s, constant Uni &U, texture2d_array<float> sma
     float2 h=s.rect.zw*.5;
     float aa=.75/U.scale;
 
-    if(v.px.y < 82 || v.px.y > U.view.y - 126 || v.px.x < 28 || v.px.x > U.view.x - 28) return 0;
+    if(v.px.y < 82 || v.px.y > U.view.y - U.bottom || v.px.x < 28 || v.px.x > U.view.x - 28) return 0;
     float stride = s.rect.z, gap = s.radius;
     float2 p = (v.p + h)/stride;
     float id = s.uv.x + floor(p.y);
@@ -95,7 +95,7 @@ fragment float4 gridFS(V v [[stage_in]],const device Inst *I [[buffer(0)]],const
 }
 fragment float4 tileFS(V v [[stage_in]],const device Inst *I [[buffer(0)]],constant Uni &U [[buffer(1)]],
     texture2d_array<float> small [[texture(0)]],texture2d_array<float> mid [[texture(1)]],texture2d_array<float> hi [[texture(15)]]) {
-    if (any(v.px < float2(20,74)) || any(v.px > U.view-float2(20,118))) return 0;
+    if (any(v.px < float2(20,74)) || any(v.px > U.view-float2(20,U.bottom-8))) return 0;
     return photoPixel(v,I[v.id],U,small,mid,hi);
 }
 // A sheet of brushed steel. Lighting follows the pointer in window space.
@@ -225,7 +225,7 @@ fragment float4 fs(V v [[stage_in]], const device Inst *I [[buffer(0)]], constan
   }
   if (k == 10) return gridPixel(v,s,U,small,I);
   if (k == 0 || k == 6) { // photos never leave the window, or the magnifying glass
-    float2 lo(20, 74), hi = U.view - float2(20, 118); if (any(v.px < lo) || any(v.px > hi)) return 0;
+    float2 lo(20, 74), hi = U.view - float2(20, U.bottom-8); if (any(v.px < lo) || any(v.px > hi)) return 0;
     if (k == 0 && ix == 1 && length(v.px - U.loupe.xy) > U.loupe.z - 1) return 0; }
   if (k == 0) return photoPixel(v,s,U,small,mid,hi);
   if (k == 1) {

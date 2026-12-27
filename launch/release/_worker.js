@@ -1,4 +1,4 @@
-const sizes={"/Grain-0.9.dmg": 25853961, "/grain.mp4": 24035485, "/media/board.mp4": 1110362, "/media/demos.mp4": 10875886, "/media/pick.mp4": 1103784, "/media/pin.mp4": 2258076, "/media/roll.mp4": 3272873, "/media/video.mp4": 887248, "/media/world.mp4": 2247347};
+const sizes={"/Grain-0.9.dmg": 25856521, "/grain.mp4": 24035485, "/media/board.mp4": 1110362, "/media/demos.mp4": 10875886, "/media/pick.mp4": 1103784, "/media/pin.mp4": 2258076, "/media/roll.mp4": 3272873, "/media/video.mp4": 887248, "/media/world.mp4": 2247347};
 // Support video seeking and download resumes on Pages.
 export default {
  async fetch(request,env) {

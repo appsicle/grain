@@ -703,8 +703,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             let resized = f.w != a.w || f.h != a.h
             a.w = f.w
             a.h = f.h
-            let viewport = a.win()
-            Native.viewport(((viewport.w - 120.0) * f.scale).to_u32(), ((viewport.h - 122.0) * f.scale).to_u32())
+            let viewport = a.media_area()
+            Native.viewport((viewport.w * f.scale).to_u32(), (viewport.h * f.scale).to_u32())
             a.time = f.time
             a.dt = if steps.is_empty() { f.dt } else { 0.0166667 }
             if resized && !a.lib.photos.is_empty() { a.layout(); if !a.shown.is_empty() { a.columns() } }
@@ -753,7 +753,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 if stage >= 1200 { a.quit = true }
             }
             a.paint()
-            Native.draw(a.list, a.sel.on, if a.sel.active || a.sel.removed { 1 } else { 0 })
+            Native.draw(a.list, a.sel.on, if a.sel.active || a.sel.removed { 1 } else { 0 }, a.bottom_inset())
         }
         Native.finish()
         if bench > 0 && !times.is_empty() {
